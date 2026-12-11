@@ -1,0 +1,10 @@
+object BrowserForm: TBrowserForm
+  Left = 200
+  Height = 560
+  Top = 120
+  Width = 960
+  Caption = 'MV Mini browser'
+  OnCreate = FormCreate
+  OnDestroy = FormDestroy
+  Position = poScreenCenter
+end

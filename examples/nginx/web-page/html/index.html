@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contacts · MV Mini</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Contacts</h1>
+  <form id="search">
+    <label for="city">City</label>
+    <input id="city" name="city" placeholder="any">
+    <button type="submit">Find</button>
+  </form>
+  <button id="new" type="button">New contact</button>
+</header>
+<main>
+  <nav aria-label="Contacts"><ul id="list"></ul><p id="count"></p></nav>
+  <section id="detail" aria-live="polite"><p class="hint">Pick a contact.</p></section>
+</main>
+<p id="status" role="status"></p>
+</body>
+</html>

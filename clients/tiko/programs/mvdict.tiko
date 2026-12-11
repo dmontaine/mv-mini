@@ -1,0 +1,199 @@
+'' mvdict -- looks after a file's dictionary: the field names, their numbers, conversions
+'' and descriptions.  Built only on the client library's dictionary functions.
+''
+''   mvdict WHERE FILE list                         the dictionary, one field a line
+''   mvdict WHERE FILE define NAME FIELD [OCONV [ICONV [DESCRIPTION]]]
+''   mvdict WHERE FILE remove NAME
+''   mvdict WHERE FILE rename OLD NEW
+''   mvdict WHERE FILE conv NAME OCONV [ICONV]      change a field's conversions
+''   mvdict WHERE FILE describe NAME TEXT
+''   mvdict WHERE FILE export                       tab-separated text, to standard output
+''   mvdict WHERE FILE import PATH [--replace]      define every field PATH lists
+''   mvdict WHERE FILE copy TOFILE [--replace]      give TOFILE this dictionary
+''   mvdict WHERE FILE clear                        remove every name (records untouched)
+''   mvdict WHERE FILE check                        every record against the conversions
+''
+''   WHERE is HOST:PORT, tls:HOST:PORT or unix:/PATH (token from $MVMINI_TOKEN, TLS roots from
+''   $MVMINI_TLS_CA).  Exit status: 0 done, 1 failed (or check found problems), 2 usage.
+#import "std/fs"
+#import "../mvmini"
+
+dim shared as mvmini.Database db
+
+const USAGE_TEXT as string = "mvdict WHERE FILE list|define|remove|rename|conv|describe|export|import|copy|clear|check ..." & chr( 10 ) & _
+                        "       (mvdict --help for more)"
+
+sub Usage( )
+    mvmini.BadArgs( USAGE_TEXT )
+end sub
+
+'' how many arguments a verb takes after its name; -1 for a word that is not a verb
+function MaxExtra( byref v as const string ) as long
+    select case v
+    case "list", "export", "clear", "check" : return 0
+    case "remove"                           : return 1
+    case "rename", "describe", "import", "copy" : return 2
+    case "conv"                             : return 3
+    case "define"                           : return 5
+    end select
+    return -1
+end function
+
+sub Fail( byref msg as const string )
+    dim as long f = freefile
+    open err for output as #f
+    print #f, "mvdict: " & msg
+    close #f
+    db.Close( )
+    end 1
+end sub
+
+sub Must( byval st as long )
+    if( st <> mvmini.MV_OK ) then Fail( mvmini.StatusText( st ) & ": " & db.LastError( ) )
+end sub
+
+'' a field number as typed: its value, 0 when it is not a number, and a stop when it is too
+'' large for a long (valint would wrap 4294967297 to field 1)
+function FieldArg( byref s as const string ) as long
+    dim as string t = s
+    while( ( len( t ) > 1 ) andalso ( left( t, 1 ) = "0" ) )
+        t = mid( t, 2 )
+    wend
+    dim as boolean digits = ( len( t ) > 0 )
+    for k as long = 1 to len( t )
+        if( ( mid( t, k, 1 ) < "0" ) orelse ( mid( t, k, 1 ) > "9" ) ) then digits = FALSE
+    next
+    if( digits = FALSE ) then return 0
+    if( ( len( t ) > 10 ) orelse ( ( len( t ) = 10 ) andalso ( t > "2147483647" ) ) ) then
+        Fail( mvmini.StatusText( mvmini.MV_BAD_ARGUMENT ) & ": the number " & s & " is out of range (at most 2147483647)" )
+    end if
+    return valint( t )
+end function
+
+if( mvmini.HelpAsked( ) ) then
+    print "  mvdict WHERE FILE list                         the dictionary, one field a line"
+    print "  mvdict WHERE FILE define NAME FIELD [OCONV [ICONV [DESCRIPTION]]]"
+    print "  mvdict WHERE FILE remove NAME"
+    print "  mvdict WHERE FILE rename OLD NEW"
+    print "  mvdict WHERE FILE conv NAME OCONV [ICONV]      change a field's conversions"
+    print "  mvdict WHERE FILE describe NAME TEXT"
+    print "  mvdict WHERE FILE export                       tab-separated text, to standard output"
+    print "  mvdict WHERE FILE import PATH [--replace]      define every field PATH lists"
+    print "  mvdict WHERE FILE copy TOFILE [--replace]      give TOFILE this dictionary"
+    print "  mvdict WHERE FILE clear                        remove every name (records untouched)"
+    print "  mvdict WHERE FILE check                        every record against the conversions"
+    print
+    print "  WHERE: HOST:PORT, tls:HOST:PORT or unix:/PATH (token from $MVMINI_TOKEN, TLS roots from"
+    print "  $MVMINI_TLS_CA).  Exit status: 0 done, 1 failed (or check found problems), 2 usage."
+    end 0
+end if
+dim as string where = command( 1 ), file = command( 2 ), verb = lcase( command( 3 ) )
+for k as long = 1 to 2
+    if( left( command( k ), 1 ) = "-" ) then mvmini.BadArgs( USAGE_TEXT, "unknown option " & command( k ) )
+next
+if( ( len( where ) = 0 ) orelse ( len( file ) = 0 ) orelse ( len( verb ) = 0 ) ) then Usage( )
+dim as long maxExtra_ = MaxExtra( verb )
+if( maxExtra_ < 0 ) then Usage( )
+'' an argument too many: an option the verb has not got, or just one too many
+if( len( command( 4 + maxExtra_ ) ) > 0 ) then
+    dim as string w = command( 4 + maxExtra_ )
+    mvmini.BadArgs( USAGE_TEXT, iif( left( w, 1 ) = "-", "unknown option " & w, "too many arguments" ) )
+end if
+if( ( verb = "import" ) orelse ( verb = "copy" ) ) then
+    if( left( command( 4 ), 1 ) = "-" ) then mvmini.BadArgs( USAGE_TEXT, "unknown option " & command( 4 ) )
+    if( ( len( command( 5 ) ) > 0 ) andalso ( command( 5 ) <> "--replace" ) ) then
+        mvmini.BadArgs( USAGE_TEXT, iif( left( command( 5 ), 1 ) = "-", "unknown option ", "unexpected argument " ) & command( 5 ) )
+    end if
+end if
+
+dim as long st = db.ConnectEnv( where )
+if( st <> mvmini.MV_OK ) then Fail( db.LastError( ) )
+dim as string FM = mvmini.FM, VM = mvmini.VM
+
+select case verb
+case "list"
+    dim as string n, f, o, i, d
+    Must( db.GetDictionary( file, n, f, o, i, d ) )
+    dim as long count = mvmini.DCount( n, FM )
+    if( count = 0 ) then
+        print file & " has no dictionary"
+    else
+        print rtrim( mvmini.Columns( "NAME" & FM & "FIELD" & FM & "OUTPUT" & FM & "INPUT" & FM & "DESCRIPTION", "20,-5,8,8,40" ) )
+        for k as long = 1 to count
+            print rtrim( mvmini.Columns( mvmini.Part( n, FM, k ) & FM & mvmini.Part( f, FM, k ) & FM & mvmini.Part( o, FM, k ) & FM & _
+                                  mvmini.Part( i, FM, k ) & FM & mvmini.Part( d, FM, k ), "20,-5,8,8,40" ) )
+        next
+    end if
+case "define"
+    if( len( command( 5 ) ) = 0 ) then Usage( )
+    dim as long fieldNo = FieldArg( command( 5 ) )
+    Must( db.DefineField( file, command( 4 ), fieldNo, command( 6 ), command( 7 ), command( 8 ) ) )
+    print "defined " & command( 4 ) & " as field " & fieldNo & " of " & file
+case "remove"
+    Must( db.RemoveField( file, command( 4 ) ) )
+    print "removed " & command( 4 )
+case "rename"
+    if( len( command( 5 ) ) = 0 ) then Usage( )
+    Must( db.RenameField( file, command( 4 ), command( 5 ) ) )
+    print "renamed " & command( 4 ) & " to " & command( 5 )
+case "conv"
+    if( len( command( 4 ) ) = 0 ) then Usage( )
+    Must( db.SetFieldConversions( file, command( 4 ), command( 5 ), command( 6 ) ) )
+    print command( 4 ) & ": output " & iif( len( command( 5 ) ) > 0, command( 5 ), "(none)" ) & _
+          ", input " & iif( len( command( 6 ) ) > 0, command( 6 ), "(none)" )
+case "describe"
+    Must( db.SetFieldDescription( file, command( 4 ), command( 5 ) ) )
+case "export"
+    dim as string text
+    Must( db.ExportDictionary( file, text ) )
+    print text;
+case "import"
+    dim as fs.FsResultUStr t = fs.ReadAllText( command( 4 ) )
+    if( t.IsOk( ) ) then
+        Must( db.ImportDictionary( file, t.Value( ), command( 5 ) = "--replace" ) )
+    else
+        Fail( command( 4 ) & ": " & t.Failure( ).Message( ) )
+    end if
+    dim as string names
+    discard db.ListFields( file, names )
+    print file & " now names " & mvmini.DCount( names, FM ) & " fields"
+case "copy"
+    if( len( command( 4 ) ) = 0 ) then Usage( )
+    Must( db.CopyDictionary( file, command( 4 ), command( 5 ) = "--replace" ) )
+    print "copied the dictionary of " & file & " to " & command( 4 )
+case "clear"
+    Must( db.ClearDictionary( file ) )
+    print "cleared the dictionary of " & file
+case "check"
+    dim as string after = "", page, problems
+    dim as long records = 0, bad = 0
+    do
+        Must( db.SelectPage( file, after, 500, page ) )
+        if( len( page ) = 0 ) then exit do
+        for k as long = 1 to mvmini.DCount( page, FM )
+            dim as string id = mvmini.Part( page, FM, k ), rec
+            if( db.Read( file, id, rec ) <> mvmini.MV_OK ) then continue for
+            records += 1
+            st = db.CheckRecord( file, rec, problems )
+            if( st = mvmini.MV_BAD_CONVERSION ) then
+                for p as long = 1 to mvmini.DCount( problems, FM )
+                    dim as string one = mvmini.Part( problems, FM, p )
+                    print id & ": " & mvmini.Part( one, VM, 1 ) & " value " & mvmini.Part( one, VM, 2 ) & _
+                          " '" & mvmini.Part( one, VM, 3 ) & "' does not convert"
+                    bad += 1
+                next
+            elseif( st <> mvmini.MV_OK ) then
+                Must( st )
+            end if
+        next
+        after = mvmini.Part( page, FM, mvmini.DCount( page, FM ) )
+    loop
+    print records & " records checked, " & bad & " problem(s)"
+    if( bad > 0 ) then
+        db.Close( )
+        end 1
+    end if
+case else
+    Usage( )
+end select
+db.Close( )

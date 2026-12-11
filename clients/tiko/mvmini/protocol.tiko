@@ -1,0 +1,232 @@
+#module "mvmini"
+#import "std/fs"
+#import "std/net"
+#import "std/containers"
+using containers
+'' The wire: command numbers and frames, as mvmini-server speaks them.
+''
+'' Every Database call becomes a COMMAND: a list of strings, the first the command's number,
+'' sent to mvmini-server as one FRAME
+''     total(4)  count(4)  { len(4) bytes } * count        little-endian, total = what follows it
+'' A request's parts are the command and its arguments; a reply's are the status, the message
+'' (LastError text, "" on success) and the results.  The first request of a connection is
+'' HELLO( token, version ); anything else first is refused and the connection closed.
+''
+'' The numbers are the server's (mvmini/mvmini.pas): test_mvmini.tiko checks that they agree.
+
+public enum MvCommand
+    CMD_HELLO = 1
+    CMD_CREATEFILE
+    CMD_DELETEFILE
+    CMD_LISTFILES
+    CMD_COMPACT
+    CMD_READ
+    CMD_READU
+    CMD_WRITE
+    CMD_WRITEU
+    CMD_DELETE
+    CMD_EXISTS
+    CMD_READV
+    CMD_WRITEV
+    CMD_SELECT
+    CMD_COUNT
+    CMD_NEXTID
+    CMD_LOCK
+    CMD_UNLOCK
+    CMD_UNLOCKALL
+    CMD_CREATEINDEX
+    CMD_DELETEINDEX
+    CMD_LISTINDEXES
+    CMD_FIND
+    CMD_DEFINEFIELD
+    CMD_REMOVEFIELD
+    CMD_GETFIELD
+    CMD_LISTFIELDS
+    CMD_CALL
+    CMD_LISTEXT
+    CMD_PING
+    CMD_READMANY
+    CMD_WRITEMANY
+    CMD_READSTAMP
+    CMD_WRITEIF
+    CMD_SELECTPAGE
+    CMD_FINDRANGE
+    CMD_FINDPREFIX
+    CMD_BEGIN
+    CMD_COMMIT
+    CMD_ROLLBACK
+    CMD_INTXN
+    CMD_LOCKSHARED
+    CMD_LOCKFILE
+    CMD_UNLOCKFILE
+    CMD_WATCH
+    CMD_UNWATCH
+    CMD_WAITCHANGE
+    CMD_STATS
+    CMD_SETFILESYNC
+    CMD_SETLIMITS
+    CMD_FILEINFO
+    CMD_NEXTSEQ
+    CMD_SETSEQ
+    CMD_GETDICT
+    CMD_BACKUP
+    CMD_SETAUDIT
+    CMD_GETAUDIT
+    CMD_LAST
+end enum
+
+const MAX_FRAME as long = 300 * 1024 * 1024
+const FRAME_FIRST_READ as long = 64 * 1024          '' RecvFrame's buffer to begin with
+
+'' A list of strings as one string -- len(4) bytes, len(4) bytes ... -- for the commands that
+'' carry many records in one argument (ReadMany, WriteMany).  Any bytes at all may be inside.
+function PackList( items as Array( of string ) ) as string
+    dim as string r = ""
+    for i as long = 0 to items.Count( ) - 1
+        r &= mkl( len( items[i] ) ) & items[i]
+    next
+    return r
+end function
+
+function UnpackList( byref s as const string, items as Array( of string ) ) as boolean
+    items.Clear( )
+    dim as long p = 1
+    while( p <= len( s ) )
+        if( p + 3 > len( s ) ) then return FALSE
+        dim as long ln = cvl( mid( s, p, 4 ) )
+        p += 4
+        if( ( ln < 0 ) orelse ( ln > len( s ) - p + 1 ) ) then return FALSE     '' never p + ln: it can overflow
+        items.Push( mid( s, p, ln ) )
+        p += ln
+    wend
+    return TRUE
+end function
+
+'' Every part of s between marks d, into a (cleared first), in one pass: Part( s, d, i ) for
+'' i = 1 to DCount( s, d ) would rescan s from the start for each.
+sub SplitParts( byref s as const string, byref d as const string, a as Array( of string ) )
+    a.Clear( )
+    if( len( s ) = 0 ) then exit sub
+    dim as long from = 1
+    do
+        dim as long at_ = instr( from, s, d )
+        if( at_ = 0 ) then
+            a.Push( mid( s, from ) )
+            exit do
+        end if
+        a.Push( mid( s, from, at_ - from ) )
+        from = at_ + len( d )
+    loop
+end sub
+
+'' ---------------------------------------------------------------- frames
+
+'' The size of parts as one frame's body: what the server checks against MAX_FRAME.
+function FrameSize( parts as Array( of string ) ) as longint
+    dim as longint n = 4
+    for i as long = 0 to parts.Count( ) - 1
+        n += 4 + len( parts[i] )
+    next
+    return n
+end function
+
+function EncodeFrame( parts as Array( of string ) ) as string
+    dim as string body = mkl( parts.Count( ) )
+    for i as long = 0 to parts.Count( ) - 1
+        body &= mkl( len( parts[i] ) ) & parts[i]
+    next
+    return mkl( len( body ) ) & body
+end function
+
+'' Splits a frame's body (everything after total) into its parts.
+function DecodeBody( byref body as const string, parts as Array( of string ) ) as boolean
+    parts.Clear( )
+    if( len( body ) < 4 ) then return FALSE
+    dim as long cnt = cvl( left( body, 4 ) )
+    if( ( cnt < 0 ) orelse ( cnt > 64 ) ) then return FALSE
+    dim as long p = 5
+    for i as long = 1 to cnt
+        if( p + 3 > len( body ) ) then return FALSE
+        dim as long ln = cvl( mid( body, p, 4 ) )
+        p += 4
+        if( ( ln < 0 ) orelse ( ln > len( body ) - p + 1 ) ) then return FALSE  '' never p + ln: it can overflow
+        parts.Push( mid( body, p, ln ) )
+        p += ln
+    next
+    return ( p = len( body ) + 1 )
+end function
+
+function SendFrame( byval s as fs.Stream ptr, parts as Array( of string ) ) as boolean
+    dim as string fr = EncodeFrame( parts )
+    dim as fs.FsResultBool r = s->WriteAll( cptr( const ubyte ptr, strptr( fr ) ), len( fr ) )
+    return r.IsOk( )
+end function
+
+function RecvFrame( byval s as fs.Stream ptr, parts as Array( of string ), byval maxBytes as long = MAX_FRAME ) as boolean
+    dim as string h = space( 4 )
+    dim as fs.FsResultBool r = s->ReadExact( cptr( ubyte ptr, strptr( h ) ), 4 )
+    if( r.IsOk( ) = FALSE ) then return FALSE
+    dim as long total = cvl( h )
+    if( ( total < 4 ) orelse ( total > maxBytes ) ) then return FALSE
+    '' the buffer grows as the bytes come, doubling up to total: a header that claims 300 MB and
+    '' sends nothing costs FRAME_FIRST_READ, not 300 MB
+    dim as long have = 0, size_ = iif( total < FRAME_FIRST_READ, total, FRAME_FIRST_READ )
+    dim as string body = space( size_ )
+    do
+        r = s->ReadExact( cptr( ubyte ptr, strptr( body ) ) + have, size_ - have )
+        if( r.IsOk( ) = FALSE ) then return FALSE
+        have = size_
+        if( have = total ) then exit do
+        size_ = iif( total - have <= have, total, have * 2 )
+        body &= space( size_ - have )
+    loop
+    return DecodeBody( body, parts )
+end function
+
+'' ---------------------------------------------------------------- the socket
+
+extern "C"
+    declare function mvm_setsockopt alias "setsockopt" ( byval fd as long, byval level as long, byval opt as long, _
+                                                         byval v as const any ptr, byval n as ulong ) as long
+    declare function mvm_pthread_self alias "pthread_self" ( ) as ulongint
+    declare function mvm_getattr_np alias "pthread_getattr_np" ( byval th as ulongint, byval attr as any ptr ) as long
+    declare function mvm_attr_stacksize alias "pthread_attr_getstacksize" ( byval attr as const any ptr, _
+                                                                             byval size as ulongint ptr ) as long
+    declare function mvm_attr_destroy alias "pthread_attr_destroy" ( byval attr as any ptr ) as long
+end extern
+
+'' Keepalive that notices a dead server in about 90 s, not the system's default of over 2 hours
+'' (Linux: TCP_KEEPIDLE 60 s, TCP_KEEPINTVL 10 s, TCP_KEEPCNT 3).
+sub TuneKeepAlive( byval t as net.TcpStream ptr )
+    discard t->SetKeepAlive( TRUE )
+    if( t->hFd < 0 ) then exit sub
+    dim as long idle = 60, intvl = 10, cnt = 3
+    mvm_setsockopt( cast( long, t->hFd ), 6, 4, @idle, 4 )        '' IPPROTO_TCP, TCP_KEEPIDLE
+    mvm_setsockopt( cast( long, t->hFd ), 6, 5, @intvl, 4 )       '' TCP_KEEPINTVL
+    mvm_setsockopt( cast( long, t->hFd ), 6, 6, @cnt, 4 )         '' TCP_KEEPCNT
+end sub
+
+'' TLS AND THREADS.  OpenSSL needs 64 to 96 KB of stack to shake hands, and a tiko thread gets
+'' about 16 KB unless threadcreate is given more: on such a thread TLS would crash the program.
+'' Connect refuses TLS on a thread with less than TLS_MIN_STACK instead.  The main thread has
+'' the system's 8 MB; start others with threadcreate( @proc, param, 1024 * 1024 ).
+const TLS_MIN_STACK as longint = 256 * 1024
+
+'' The calling thread's stack size in bytes, or -1 when the system does not say.
+function ThreadStack( ) as longint
+    dim as ulongint attr(0 to 15)                '' pthread_attr_t is 56 bytes on Linux x86-64
+    if( mvm_getattr_np( mvm_pthread_self( ), @attr(0) ) <> 0 ) then return -1
+    dim as ulongint sz = 0
+    dim as long r = mvm_attr_stacksize( @attr(0), @sz )
+    discard mvm_attr_destroy( @attr(0) )
+    if( r <> 0 ) then return -1
+    return cast( longint, sz )
+end function
+
+'' "" when this thread may use TLS; else why not.
+function TlsStackProblem( ) as string
+    dim as longint sz = ThreadStack( )
+    if( ( sz < 0 ) orelse ( sz >= TLS_MIN_STACK ) ) then return ""
+    return "TLS needs a thread with at least " & ( TLS_MIN_STACK \ 1024 ) & " KB of stack, and this one has " & _
+           ( sz \ 1024 ) & " KB: start it with threadcreate( @proc, param, 1024 * 1024 )"
+end function

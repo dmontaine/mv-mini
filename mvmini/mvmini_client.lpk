@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CONFIG>
+  <Package Version="5">
+    <Name Value="mvmini_client"/>
+    <Type Value="RunAndDesignTime"/>
+    <Author Value="MV Mini"/>
+    <CompilerOptions>
+      <Version Value="11"/>
+      <SearchPaths>
+        <UnitOutputDirectory Value="bin/lazarus/$(TargetCPU)-$(TargetOS)"/>
+      </SearchPaths>
+    </CompilerOptions>
+    <Description Value="MV Mini for Lazarus: TMvDatabase (through mvmini-server over TCP, TLS or a Unix socket), TMvEmbeddedDb (a data folder opened in the program itself) and TMvService (serving it), the record functions, conversions, CSV and JSON.  Add it to a project (Project Inspector, Add, New Requirement, mvmini_client) and write: uses MvMini; (and MvEmbedded for a folder).  A program using MvEmbedded needs cthreads first in its uses, as Lazarus projects have on Unix."/>
+    <License Value="BSD 2-Clause (see LICENSE in the MV Mini sources)."/>
+    <Version Major="0" Minor="2"/>
+    <Files Count="10">
+      <Item1>
+        <Filename Value="mvmini.pas"/>
+        <UnitName Value="MvMini"/>
+      </Item1>
+      <Item2>
+        <Filename Value="mvtls.pas"/>
+        <UnitName Value="MvTls"/>
+      </Item2>
+      <Item3>
+        <Filename Value="mvstore.pas"/>
+        <UnitName Value="MvStore"/>
+      </Item3>
+      <Item4>
+        <Filename Value="mvengine.pas"/>
+        <UnitName Value="MvEngine"/>
+      </Item4>
+      <Item5>
+        <Filename Value="mvproto.pas"/>
+        <UnitName Value="MvProto"/>
+      </Item5>
+      <Item6>
+        <Filename Value="mvext.pas"/>
+        <UnitName Value="MvExt"/>
+      </Item6>
+      <Item7>
+        <Filename Value="mvlua.pas"/>
+        <UnitName Value="MvLua"/>
+      </Item7>
+      <Item8>
+        <Filename Value="mvtlsserver.pas"/>
+        <UnitName Value="MvTlsServer"/>
+      </Item8>
+      <Item9>
+        <Filename Value="mvserve.pas"/>
+        <UnitName Value="MvServe"/>
+      </Item9>
+      <Item10>
+        <Filename Value="mvembedded.pas"/>
+        <UnitName Value="MvEmbedded"/>
+      </Item10>
+    </Files>
+    <RequiredPkgs Count="1">
+      <Item1>
+        <PackageName Value="FCL"/>
+      </Item1>
+    </RequiredPkgs>
+    <UsageOptions>
+      <UnitPath Value="$(PkgOutDir)"/>
+    </UsageOptions>
+    <PublishOptions>
+      <Version Value="2"/>
+    </PublishOptions>
+  </Package>
+</CONFIG>

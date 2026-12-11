@@ -1,0 +1,64 @@
+# The tiko client of MV Mini: the mvmini/ module, its programs and its test.
+#   tiko build                 builds every target below into bin/ (out/ is the cache)
+#   bin/test_mvmini            tests the client against the repository's bin/mvmini-server
+# Another project uses the module with
+#   [dependencies]
+#   mvmini = { path = "/path/to/MV-Mini/clients/tiko/mvmini" }
+# and '#import "mvmini"', or after install-into-tiko.sh with '#import "vendor/mvmini"'.
+[package]
+name = "mvmini"
+version = "0.2.0"
+
+[target.test_mvmini]
+main    = "test_mvmini.tiko"
+output  = "bin/test_mvmini"
+options = ["-mt"]
+
+[target.hello]
+main   = "programs/hello.tiko"
+output = "bin/hello"
+
+[target.marks]
+main   = "programs/marks.tiko"
+output = "bin/marks"
+
+[target.dates]
+main   = "programs/dates.tiko"
+output = "bin/dates"
+
+[target.dump]
+main   = "programs/dump.tiko"
+output = "bin/dump"
+
+[target.counter]
+main   = "programs/counter.tiko"
+output = "bin/counter"
+
+[target.example_client]
+main   = "programs/example_client.tiko"
+output = "bin/example_client"
+
+[target.contacts]
+main   = "programs/contacts.tiko"
+output = "bin/contacts"
+
+[target.library]
+main   = "programs/library.tiko"
+output = "bin/library"
+
+[target.mvcsv]
+main   = "programs/mvcsv.tiko"
+output = "bin/mvcsv"
+
+[target.mvdict]
+main   = "programs/mvdict.tiko"
+output = "bin/mvdict"
+
+[target.mvbank]
+main    = "programs/mvbank.tiko"
+output  = "bin/mvbank"
+options = ["-mt"]
+
+[target.bench]
+main   = "programs/bench.tiko"
+output = "bin/bench"

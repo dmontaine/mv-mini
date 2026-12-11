@@ -1,0 +1,40 @@
+'' counter -- adds 1 to a shared counter N times through mvmini-server, under a record lock.
+'' Run several at once (in tiko, Pascal, Python or all of them): no increment is ever lost,
+'' because each one locks the record first.
+''
+''     counter [N] [WHERE]      defaults 100 and $MVMINI_WHERE or 127.0.0.1:7171
+''                              (token from $MVMINI_TOKEN, TLS roots from $MVMINI_TLS_CA)
+#import "../mvmini"
+
+sub Complain( byref msg as const string )
+    dim as long f = freefile
+    open err for output as #f
+    print #f, msg
+    close #f
+end sub
+
+const USAGE as string = "counter [N] [WHERE]"
+mvmini.CheckArgs( USAGE, 2 )
+dim as long n = iif( len( command( 1 ) ) > 0, mvmini.ArgInt( USAGE, "N", command( 1 ), 0, 1000000000 ), 100 )
+dim as mvmini.Database db
+if( db.ConnectEnv( command( 2 ) ) <> mvmini.MV_OK ) then
+    Complain( "connect: " & db.LastError( ) )
+    end 1
+end if
+discard db.CreateFile( "COUNTERS" )
+dim as string rec
+dim as long last = 0
+for i as long = 1 to n
+    dim as long st = db.ReadU( "COUNTERS", "HITS", rec, 5000 )        '' wait up to 5 s for the lock
+    if( ( st <> mvmini.MV_OK ) andalso ( st <> mvmini.MV_NOT_FOUND ) ) then    '' not found: the first, locked
+        Complain( "counter: " & db.LastError( ) )
+        end 1
+    end if
+    last = valint( mvmini.Extract( rec, 1 ) ) + 1
+    if( db.Write( "COUNTERS", "HITS", str( last ) ) <> mvmini.MV_OK ) then      '' releases the lock
+        Complain( "counter: " & db.LastError( ) )
+        end 1
+    end if
+next
+print "added " & n & "; the counter is now " & last
+db.Close( )

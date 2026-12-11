@@ -1,0 +1,405 @@
+#module "mvmini"
+'' Conversions -- the small, traditional set, for the optional dictionary's input and output
+'' formats (DefineField) and for direct use:
+''
+''     OConv( internal, code, external )     internal -> what a person reads
+''     IConv( external, code, internal )     what a person typed -> internal
+''
+''   code     internal form                     external form
+''   ""       anything                           the same
+''   D        days since 31 Dec 1967 (day 0)     11 DEC 2026
+''   D4/      "                                  12/11/2026   (D4/E: 11/12/2026, day first)
+''   D2/      "                                  12/11/26
+''   D4-      "                                  12-11-2026   (D4-E, D2-, D2-E likewise)
+''   DISO     "                                  2026-12-11
+''   MT       seconds since midnight             14:05
+''   MTS      "                                  14:05:09
+''   MDn      an integer, scaled by 10^n         MD2: 123456 -> 1234.56; MD2, -> 1,234.56
+''   MDn$     "                                  MD2,$ -> $1,234.56  (MRn is the same as MDn)
+''   MCU      text                               UPPER CASE   (ASCII letters)
+''   MCL      text                               lower case
+''   MCT      text                               Title Case
+''   Ln Rn    text                               cut or padded to n characters, left or right
+''                                               aligned (input: the spaces are trimmed)
+''   Gsdn     text                               group extract: skip s parts split by d, take n
+''                                               (G1/1 of "a/b/c" -> "b")   output only
+''   Tn       text                               the first n characters    output only
+''   Ts,n     text                               n characters from character s
+''   MX       bytes                              hexadecimal: "Hi" -> 4869
+''
+'' A multivalued field is converted value by value (and subvalue by subvalue): the marks are
+'' kept.  Empty parts stay empty.  IConv of a date accepts every date form above, and ISO.
+'' Both return MV_OK, or MV_BAD_CONVERSION when the code is unknown or a part cannot be
+'' converted (then the result is "").  Dates are years 1 to 9999; numbers too large for a
+'' code (a 19-digit day, L99999) are refused rather than wrapped around.
+
+private function DaysFromCivil( byval y as long, byval m as long, byval d as long ) as long
+    if( m <= 2 ) then y -= 1
+    dim as long era = iif( y >= 0, y, y - 399 ) \ 400
+    dim as long yoe = y - era * 400
+    dim as long mm = iif( m > 2, m - 3, m + 9 )
+    dim as long doy = ( 153 * mm + 2 ) \ 5 + d - 1
+    dim as long doe = yoe * 365 + yoe \ 4 - yoe \ 100 + doy
+    return era * 146097 + doe - 719468
+end function
+
+private sub CivilFromDays( byval z as long, byref y as long, byref m as long, byref d as long )
+    z += 719468
+    dim as long era = iif( z >= 0, z, z - 146096 ) \ 146097
+    dim as long doe = z - era * 146097
+    dim as long yoe = ( doe - doe \ 1460 + doe \ 36524 - doe \ 146096 ) \ 365
+    y = yoe + era * 400
+    dim as long doy = doe - ( 365 * yoe + yoe \ 4 - yoe \ 100 )
+    dim as long mp = ( 5 * doy + 2 ) \ 153
+    d = doy - ( 153 * mp + 2 ) \ 5 + 1
+    m = iif( mp < 10, mp + 3, mp - 9 )
+    if( m <= 2 ) then y += 1
+end sub
+
+private function PickEpoch( ) as long
+    return DaysFromCivil( 1967, 12, 31 )
+end function
+
+private function Pad2( byval n as long ) as string
+    return right( "0" & str( n ), 2 )
+end function
+
+private function IsDigits( byref s as const string ) as boolean
+    if( len( s ) = 0 ) then return FALSE
+    for i as long = 1 to len( s )
+        dim as long c = asc( s, i )
+        if( ( c < 48 ) orelse ( c > 57 ) ) then return FALSE
+    next
+    return TRUE
+end function
+
+'' digits, and few enough that valint can't overflow (it wraps around silently)
+private function Fits( byref s as const string, byval maxLen as long ) as boolean
+    return IsDigits( s ) andalso ( len( s ) <= maxLen )
+end function
+
+private function IsInteger( byref s as const string ) as boolean
+    if( left( s, 1 ) = "-" ) then return IsDigits( mid( s, 2 ) )
+    return IsDigits( s )
+end function
+
+private function MonthName( byval m as long ) as string
+    return mid( "JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC", ( m - 1 ) * 3 + 1, 3 )
+end function
+
+private function ValidDate( byval y as long, byval m as long, byval d as long ) as boolean
+    if( ( y < 1 ) orelse ( y > 9999 ) orelse ( m < 1 ) orelse ( m > 12 ) orelse ( d < 1 ) ) then return FALSE
+    dim as long yy, mm, dd
+    CivilFromDays( DaysFromCivil( y, m, d ), yy, mm, dd )
+    return ( yy = y ) andalso ( mm = m ) andalso ( dd = d )
+end function
+
+'' Converts one part (no marks in it).
+private function ConvOne( byref s as const string, byref code as const string, byval outward as boolean, _
+                          byref result as string ) as boolean
+    result = ""
+    if( len( s ) = 0 ) then return TRUE
+    dim as string c = ucase( code )
+
+    if( c = "MCU" ) then
+        result = ucase( s ) : return TRUE
+    elseif( c = "MCL" ) then
+        result = lcase( s ) : return TRUE
+    elseif( c = "MCT" ) then
+        result = lcase( s )
+        dim as boolean startWord = TRUE
+        for i as long = 1 to len( result )
+            dim as long ch = asc( result, i )
+            if( startWord andalso ( ch >= 97 ) andalso ( ch <= 122 ) ) then
+                mid( result, i, 1 ) = chr( ch - 32 )
+            end if
+            startWord = ( ch = 32 ) orelse ( ch = 45 )
+        next
+        return TRUE
+    end if
+
+    if( left( c, 2 ) = "MT" ) then
+        dim as boolean secs = ( c = "MTS" )
+        if( ( c <> "MT" ) andalso ( secs = FALSE ) ) then return FALSE
+        if( outward ) then
+            if( Fits( s, 18 ) = FALSE ) then return FALSE
+            dim as long t = vallng( s ) mod 86400
+            result = Pad2( t \ 3600 ) & ":" & Pad2( ( t mod 3600 ) \ 60 )
+            if( secs ) then result &= ":" & Pad2( t mod 60 )
+            return TRUE
+        end if
+        dim as string hh = Part( s, ":", 1 ), mi = Part( s, ":", 2 ), ss = Part( s, ":", 3 )
+        if( len( ss ) = 0 ) then ss = "0"
+        if( ( Fits( hh, 9 ) = FALSE ) orelse ( Fits( mi, 9 ) = FALSE ) orelse ( Fits( ss, 9 ) = FALSE ) ) then return FALSE
+        if( ( valint( hh ) > 23 ) orelse ( valint( mi ) > 59 ) orelse ( valint( ss ) > 59 ) ) then return FALSE
+        result = str( valint( hh ) * 3600 + valint( mi ) * 60 + valint( ss ) )
+        return TRUE
+    end if
+
+    if( c = "MX" ) then
+        if( outward ) then
+            for i as long = 1 to len( s )
+                result &= hex( asc( s, i ), 2 )
+            next
+            return TRUE
+        end if
+        if( ( len( s ) mod 2 ) <> 0 ) then return FALSE
+        dim as string hx = ucase( s )
+        for i as long = 1 to len( hx ) step 2
+            dim as string pair = mid( hx, i, 2 )
+            if( ( instr( "0123456789ABCDEF", left( pair, 1 ) ) = 0 ) orelse ( instr( "0123456789ABCDEF", right( pair, 1 ) ) = 0 ) ) then return FALSE
+            result &= chr( valint( "&h" & pair ) )
+        next
+        return TRUE
+    end if
+
+    if( ( ( left( c, 1 ) = "L" ) orelse ( left( c, 1 ) = "R" ) ) andalso IsDigits( mid( c, 2 ) ) ) then
+        if( Fits( mid( c, 2 ), 4 ) = FALSE ) then return FALSE           '' at most 9999 wide
+        dim as long w = valint( mid( c, 2 ) )
+        if( w < 1 ) then return FALSE
+        if( outward = FALSE ) then
+            result = trim( s )
+            return TRUE
+        end if
+        dim as string cut = PadText( s, w )
+        if( left( c, 1 ) = "L" ) then
+            result = cut
+        else
+            dim as string t = rtrim( cut )
+            result = space( w - CharCount( t ) ) & t
+        end if
+        return TRUE
+    end if
+
+    if( left( c, 1 ) = "G" ) then
+        '' G<skip><delimiter><count>
+        dim as long i = 2
+        while( ( i <= len( code ) ) andalso ( instr( "0123456789", mid( code, i, 1 ) ) > 0 ) )
+            i += 1
+        wend
+        if( ( i > len( code ) ) orelse ( i - 2 > 9 ) ) then return FALSE
+        dim as long skip = valint( mid( code, 2, i - 2 ) )
+        dim as string d = mid( code, i, 1 )
+        dim as string cnt = mid( code, i + 1 )
+        if( Fits( cnt, 9 ) = FALSE ) then return FALSE
+        if( outward = FALSE ) then
+            result = s
+            return TRUE
+        end if
+        dim as long n = valint( cnt )
+        for k as long = skip + 1 to skip + n
+            if( k > DCount( s, d ) ) then exit for
+            result &= iif( k > skip + 1, d, "" ) & Part( s, d, k )
+        next
+        return TRUE
+    end if
+
+    if( left( c, 1 ) = "T" ) then
+        dim as string a = Part( mid( c, 2 ), ",", 1 ), b = Part( mid( c, 2 ), ",", 2 )
+        dim as long first_ = 1, n
+        if( DCount( mid( c, 2 ), "," ) = 2 ) then
+            if( ( Fits( a, 9 ) = FALSE ) orelse ( Fits( b, 9 ) = FALSE ) ) then return FALSE
+            first_ = valint( a )
+            n = valint( b )
+        else
+            if( Fits( a, 9 ) = FALSE ) then return FALSE
+            n = valint( a )
+        end if
+        if( first_ < 1 ) then return FALSE
+        if( outward = FALSE ) then
+            result = s
+            return TRUE
+        end if
+        '' characters, not bytes: skip first_ - 1 of them, keep n
+        dim as long chars = 0, startB = 0, endB = len( s ) + 1
+        for k as long = 1 to len( s )
+            if( ( asc( s, k ) and &hC0 ) <> &h80 ) then
+                chars += 1
+                if( chars = first_ ) then startB = k
+                if( chars = first_ + n ) then
+                    endB = k
+                    exit for
+                end if
+            end if
+        next
+        if( startB > 0 ) then result = mid( s, startB, endB - startB )
+        return TRUE
+    end if
+
+    if( ( left( c, 2 ) = "MD" ) orelse ( left( c, 2 ) = "MR" ) ) then
+        dim as string rest = mid( c, 3 )
+        dim as boolean dollar = ( instr( rest, "$" ) > 0 )
+        if( dollar ) then rest = left( rest, instr( rest, "$" ) - 1 ) & mid( rest, instr( rest, "$" ) + 1 )
+        dim as boolean commas = ( right( rest, 1 ) = "," )
+        if( commas ) then rest = left( rest, len( rest ) - 1 )
+        if( len( rest ) = 0 ) then rest = "0"
+        if( Fits( rest, 1 ) = FALSE ) then return FALSE                    '' 0 to 9 places
+        dim as long n = valint( rest )
+        if( outward ) then
+            if( IsInteger( s ) = FALSE ) then return FALSE
+            dim as boolean neg = ( left( s, 1 ) = "-" )
+            dim as string digits = iif( neg, mid( s, 2 ), s )
+            while( ( len( digits ) > 1 ) andalso ( left( digits, 1 ) = "0" ) )
+                digits = mid( digits, 2 )
+            wend
+            if( len( digits ) < n + 1 ) then digits = string( n + 1 - len( digits ), "0" ) & digits
+            dim as string ip = left( digits, len( digits ) - n )
+            dim as string fp = right( digits, n )
+            if( commas ) then
+                dim as string g = ""
+                while( len( ip ) > 3 )
+                    g = "," & right( ip, 3 ) & g
+                    ip = left( ip, len( ip ) - 3 )
+                wend
+                ip &= g
+            end if
+            result = iif( neg, "-", "" ) & iif( dollar, "$", "" ) & ip & iif( n > 0, "." & fp, "" )
+            return TRUE
+        end if
+        '' inward: [-]digits[,digits...][.digits], rounded half away from zero to n places
+        dim as string t = s
+        dim as boolean neg = ( left( t, 1 ) = "-" )
+        if( neg ) then t = mid( t, 2 )
+        if( left( t, 1 ) = "$" ) then t = mid( t, 2 )
+        dim as string ip2 = Part( t, ".", 1 ), fp2 = Part( t, ".", 2 )
+        if( DCount( t, "." ) > 2 ) then return FALSE
+        dim as string clean = ""
+        for i as long = 1 to len( ip2 )
+            if( mid( ip2, i, 1 ) <> "," ) then clean &= mid( ip2, i, 1 )
+        next
+        if( len( clean ) = 0 ) then clean = "0"
+        if( ( IsDigits( clean ) = FALSE ) orelse ( ( len( fp2 ) > 0 ) andalso ( IsDigits( fp2 ) = FALSE ) ) ) then return FALSE
+        if( len( clean ) + n > 18 ) then return FALSE
+        dim as longint v = vallng( clean )
+        for i as long = 1 to n
+            v = v * 10 + iif( i <= len( fp2 ), asc( fp2, i ) - 48, 0 )
+        next
+        if( ( len( fp2 ) > n ) andalso ( asc( fp2, n + 1 ) >= 53 ) ) then v += 1
+        result = iif( neg andalso ( v <> 0 ), "-", "" ) & str( v )
+        return TRUE
+    end if
+
+    if( left( c, 1 ) = "D" ) then
+        dim as string sep = "/"
+        dim as long yd = 4
+        dim as boolean euro = FALSE, iso = FALSE, plain = FALSE
+        if( c = "D" ) then
+            plain = TRUE
+        elseif( c = "DISO" ) then
+            iso = TRUE
+        else
+            dim as string body = mid( c, 2 )
+            if( right( body, 1 ) = "E" ) then
+                euro = TRUE
+                body = left( body, len( body ) - 1 )
+            end if
+            if( ( len( body ) <> 2 ) orelse ( instr( "24", left( body, 1 ) ) = 0 ) orelse ( instr( "/-.", right( body, 1 ) ) = 0 ) ) then
+                return FALSE
+            end if
+            yd = valint( left( body, 1 ) )
+            sep = right( body, 1 )
+        end if
+        if( outward ) then
+            '' a day number: at most 9 digits (valint would wrap), and a year from 1 to 9999
+            if( ( IsInteger( s ) = FALSE ) orelse ( len( s ) > iif( left( s, 1 ) = "-", 10, 9 ) ) ) then return FALSE
+            dim as long y, m, d
+            CivilFromDays( valint( s ) + PickEpoch( ), y, m, d )
+            if( ( y < 1 ) orelse ( y > 9999 ) ) then return FALSE
+            dim as string ys = iif( yd = 2, Pad2( y mod 100 ), right( "000" & str( y ), 4 ) )
+            if( plain ) then
+                result = Pad2( d ) & " " & MonthName( m ) & " " & ys
+            elseif( iso ) then
+                result = ys & "-" & Pad2( m ) & "-" & Pad2( d )
+            elseif( euro ) then
+                result = Pad2( d ) & sep & Pad2( m ) & sep & ys
+            else
+                result = Pad2( m ) & sep & Pad2( d ) & sep & ys
+            end if
+            return TRUE
+        end if
+        '' inward: ISO, "11 DEC 2026", or three numbers split by / - . in this code's order
+        dim as string t = ucase( trim( s ) )
+        dim as long y, m, d
+        if( ( len( t ) = 10 ) andalso ( mid( t, 5, 1 ) = "-" ) andalso ( mid( t, 8, 1 ) = "-" ) ) then
+            y = valint( left( t, 4 ) ) : m = valint( mid( t, 6, 2 ) ) : d = valint( right( t, 2 ) )
+            if( ( IsDigits( left( t, 4 ) & mid( t, 6, 2 ) & right( t, 2 ) ) = FALSE ) ) then return FALSE
+        elseif( DCount( t, " " ) = 3 ) then
+            if( ( Fits( Part( t, " ", 1 ), 2 ) = FALSE ) orelse ( Fits( Part( t, " ", 3 ), 4 ) = FALSE ) ) then return FALSE
+            d = valint( Part( t, " ", 1 ) )
+            dim as long mp = instr( "JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC", Part( t, " ", 2 ) )
+            if( ( len( Part( t, " ", 2 ) ) <> 3 ) orelse ( mp = 0 ) orelse ( ( mp - 1 ) mod 3 <> 0 ) ) then return FALSE
+            m = ( mp - 1 ) \ 3 + 1
+            y = valint( Part( t, " ", 3 ) )
+            if( len( Part( t, " ", 3 ) ) <= 2 ) then y += iif( y < 68, 2000, 1900 )
+        else
+            dim as string u = t
+            for i as long = 1 to len( u )
+                if( instr( "/-.", mid( u, i, 1 ) ) > 0 ) then mid( u, i, 1 ) = "/"
+            next
+            if( DCount( u, "/" ) <> 3 ) then return FALSE
+            dim as string a = Part( u, "/", 1 ), b = Part( u, "/", 2 ), cc = Part( u, "/", 3 )
+            if( ( Fits( a, 2 ) = FALSE ) orelse ( Fits( b, 2 ) = FALSE ) orelse ( Fits( cc, 4 ) = FALSE ) ) then return FALSE
+            if( euro ) then
+                d = valint( a ) : m = valint( b )
+            else
+                m = valint( a ) : d = valint( b )
+            end if
+            y = valint( cc )
+            if( len( cc ) <= 2 ) then y += iif( y < 68, 2000, 1900 )
+        end if
+        if( ValidDate( y, m, d ) = FALSE ) then return FALSE
+        result = str( DaysFromCivil( y, m, d ) - PickEpoch( ) )
+        return TRUE
+    end if
+
+    return FALSE
+end function
+
+private function ConvAll( byref s as const string, byref code as const string, byval outward as boolean, _
+                          byref result as string ) as long
+    result = ""
+    if( len( code ) = 0 ) then
+        result = s
+        return MV_OK
+    end if
+    dim as long p = 1
+    dim as long n = len( s )
+    dim as string piece, conv
+    for i as long = 1 to n + 1
+        dim as long ch = iif( i <= n, asc( s, i ), -1 )
+        if( ( ch = -1 ) orelse ( ch = 26 ) orelse ( ch = 28 ) orelse ( ch = 29 ) orelse ( ch = 30 ) orelse ( ch = 31 ) ) then
+            piece = mid( s, p, i - p )
+            if( ConvOne( piece, code, outward, conv ) = FALSE ) then
+                result = ""
+                return MV_BAD_CONVERSION
+            end if
+            result &= conv
+            if( ch <> -1 ) then result &= chr( ch )
+            p = i + 1
+        end if
+    next
+    return MV_OK
+end function
+
+public function OConv( byref internal as const string, byref code as const string, byref external as string ) as long
+    return ConvAll( internal, code, TRUE, external )
+end function
+
+public function IConv( byref external as const string, byref code as const string, byref internal as string ) as long
+    return ConvAll( external, code, FALSE, internal )
+end function
+
+'' TRUE when code is a conversion MV Mini knows ("" included).
+public function IsValidConversion( byref code as const string ) as boolean
+    if( len( code ) = 0 ) then return TRUE
+    dim as string c = ucase( code ), r, probe = "0"
+    if( left( c, 1 ) = "D" ) then
+        probe = "2000-01-01"
+    elseif( left( c, 2 ) = "MT" ) then
+        probe = "00:00"
+    elseif( c = "MX" ) then
+        probe = "30"
+    end if
+    '' every known code converts a simple value both ways
+    return ConvOne( "0", code, TRUE, r ) andalso ConvOne( probe, code, FALSE, r )
+end function

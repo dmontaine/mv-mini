@@ -1,0 +1,160 @@
+#module "mvmini"
+#import "std/containers"
+using containers
+'' Building and maintaining a file's dictionary, client side.  Everything here is made of
+'' DefineField, RemoveField, GetField and GetDictionary, each a call to the server.
+''
+'' THE TEXT FORM (ExportDictionary / ImportDictionary): one line per field, tabs between
+''     name <tab> field number <tab> output conversion <tab> input conversion <tab> description
+'' Blank lines and lines starting with # are skipped on import.
+
+function Database.RenameField( byref file as const string, byref oldName as const string, byref newName as const string ) as long
+    dim as long f
+    dim as string o, i, d
+    dim as long st = this.GetField( file, oldName, f, o, i, d )
+    if( st <> MV_OK ) then return st
+    if( ucase( oldName ) <> ucase( newName ) ) then
+        dim as long f2
+        dim as string o2, i2, d2
+        if( this.GetField( file, newName, f2, o2, i2, d2 ) = MV_OK ) then
+            return this.Note( MV_BAD_ARGUMENT, "the dictionary of " & file & " has a field " & newName & " already" )
+        end if
+    end if
+    st = this.DefineField( file, newName, f, o, i, d )
+    if( st <> MV_OK ) then return st
+    if( ucase( oldName ) = ucase( newName ) ) then return MV_OK    '' only the case changed: done
+    return this.RemoveField( file, oldName )
+end function
+
+function Database.SetFieldConversions( byref file as const string, byref fieldName as const string, _
+                                       byref oconv as const string, byref iconv as const string ) as long
+    dim as long f
+    dim as string o, i, d
+    dim as long st = this.GetField( file, fieldName, f, o, i, d )
+    if( st <> MV_OK ) then return st
+    return this.DefineField( file, fieldName, f, oconv, iconv, d )
+end function
+
+function Database.SetFieldDescription( byref file as const string, byref fieldName as const string, byref description as const string ) as long
+    dim as long f
+    dim as string o, i, d
+    dim as long st = this.GetField( file, fieldName, f, o, i, d )
+    if( st <> MV_OK ) then return st
+    return this.DefineField( file, fieldName, f, o, i, description )
+end function
+
+'' Removes every field name of file.  The records are not touched.
+function Database.ClearDictionary( byref file as const string ) as long
+    dim as string names
+    dim as long st = this.ListFields( file, names )
+    if( st <> MV_OK ) then return st
+    for i as long = 1 to DCount( names, FM )
+        st = this.RemoveField( file, Part( names, FM, i ) )
+        if( st <> MV_OK ) then return st
+    next
+    return MV_OK
+end function
+
+'' Gives toFile every field of fromFile's dictionary (names it has already are replaced).
+'' replaceAll: clear toFile's dictionary first.
+function Database.CopyDictionary( byref fromFile as const string, byref toFile as const string, byval replaceAll as boolean ) as long
+    dim as string text
+    dim as long st = this.ExportDictionary( fromFile, text )
+    if( st <> MV_OK ) then return st
+    return this.ImportDictionary( toFile, text, replaceAll )
+end function
+
+function Database.ExportDictionary( byref file as const string, byref text as string ) as long
+    text = ""
+    dim as string n, f, o, i, d
+    dim as long st = this.GetDictionary( file, n, f, o, i, d )
+    if( st <> MV_OK ) then return st
+    dim as string tb = chr( 9 )
+    for k as long = 1 to DCount( n, FM )
+        text &= Part( n, FM, k ) & tb & Part( f, FM, k ) & tb & Part( o, FM, k ) & tb & _
+                Part( i, FM, k ) & tb & Part( d, FM, k ) & chr( 10 )
+    next
+    return MV_OK
+end function
+
+'' Defines every field the text lists.  Every line is checked before any is defined, so a
+'' mistake changes nothing; LastError names the line.
+function Database.ImportDictionary( byref file as const string, byref text as const string, byval replaceAll as boolean ) as long
+    dim as Array( of string ) lines_
+    dim as string t = text
+    dim as long p = 1
+    while( p <= len( t ) )
+        dim as long q = instr( p, t, chr( 10 ) )
+        if( q = 0 ) then q = len( t ) + 1
+        dim as string ln = mid( t, p, q - p )
+        if( right( ln, 1 ) = chr( 13 ) ) then ln = left( ln, len( ln ) - 1 )
+        lines_.Push( ln )
+        p = q + 1
+    wend
+    dim as string tb = chr( 9 ), have
+    dim as long st = this.ListFields( file, have )       '' the file must exist
+    if( st <> MV_OK ) then return st
+    '' check them all first
+    for k as long = 0 to lines_.Count( ) - 1
+        dim as string ln = lines_[k]
+        if( ( len( trim( ln ) ) = 0 ) orelse ( left( ltrim( ln ), 1 ) = "#" ) ) then continue for
+        dim as string nm = Part( ln, tb, 1 ), num = Part( ln, tb, 2 )
+        if( IsValidName( nm ) = FALSE ) then return this.Note( MV_BAD_NAME, "line " & ( k + 1 ) & ": bad field name '" & nm & "'" )
+        if( valint( num ) < 1 ) then return this.Note( MV_BAD_ARGUMENT, "line " & ( k + 1 ) & ": bad field number '" & num & "'" )
+        if( IsValidConversion( Part( ln, tb, 3 ) ) = FALSE ) then return this.Note( MV_BAD_CONVERSION, "line " & ( k + 1 ) & ": unknown conversion " & Part( ln, tb, 3 ) )
+        if( IsValidConversion( Part( ln, tb, 4 ) ) = FALSE ) then return this.Note( MV_BAD_CONVERSION, "line " & ( k + 1 ) & ": unknown conversion " & Part( ln, tb, 4 ) )
+    next
+    if( replaceAll ) then
+        st = this.ClearDictionary( file )
+        if( st <> MV_OK ) then return st
+    end if
+    for k as long = 0 to lines_.Count( ) - 1
+        dim as string ln = lines_[k]
+        if( ( len( trim( ln ) ) = 0 ) orelse ( left( ltrim( ln ), 1 ) = "#" ) ) then continue for
+        st = this.DefineField( file, Part( ln, tb, 1 ), valint( Part( ln, tb, 2 ) ), Part( ln, tb, 3 ), _
+                               Part( ln, tb, 4 ), Part( ln, tb, 5 ) )
+        if( st <> MV_OK ) then return this.Note( st, "line " & ( k + 1 ) & ": " & this.LastError( ) )
+    next
+    return MV_OK
+end function
+
+'' Every name the dictionary gives field fieldNum (a field may have several), FM between them.
+function Database.FieldNames( byref file as const string, byval fieldNum as long, byref names as string ) as long
+    names = ""
+    dim as string n, f, o, i, d
+    dim as long st = this.GetDictionary( file, n, f, o, i, d )
+    if( st <> MV_OK ) then return st
+    for k as long = 1 to DCount( n, FM )
+        if( valint( Part( f, FM, k ) ) = fieldNum ) then names = ReplacePart( names, FM, -1, Part( n, FM, k ) )
+    next
+    if( len( names ) = 0 ) then return this.Note( MV_NOT_FOUND, "the dictionary of " & file & " names no field " & fieldNum )
+    return MV_OK
+end function
+
+'' Checks a record against the dictionary: every value of every named field with an output
+'' conversion must convert.  problems: one entry per value that does not, FM between them,
+'' each name VM value number VM the value.  MV_OK when there are none, else MV_BAD_CONVERSION.
+function Database.CheckRecord( byref file as const string, byref rec as const string, byref problems as string ) as long
+    problems = ""
+    dim as string n, f, o, i, d
+    dim as long st = this.GetDictionary( file, n, f, o, i, d )
+    if( st <> MV_OK ) then return st
+    for k as long = 1 to DCount( n, FM )
+        dim as string conv = Part( o, FM, k )
+        if( len( conv ) = 0 ) then continue for
+        dim as string fld = Extract( rec, valint( Part( f, FM, k ) ) )
+        dim as long nv = DCount( fld, VM )
+        for v as long = 1 to nv
+            dim as string val_ = Part( fld, VM, v )
+            for s as long = 1 to DCount( val_, SVM )
+                dim as string one = Part( val_, SVM, s ), shown
+                if( len( one ) = 0 ) then continue for
+                if( OConv( one, conv, shown ) <> MV_OK ) then
+                    problems = ReplacePart( problems, FM, -1, Part( n, FM, k ) & VM & v & VM & one )
+                end if
+            next
+        next
+    next
+    if( len( problems ) > 0 ) then return this.Note( MV_BAD_CONVERSION, DCount( problems, FM ) & " value(s) do not fit the dictionary" )
+    return this.Note( MV_OK, "" )
+end function

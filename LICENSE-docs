@@ -1,0 +1,26 @@
+The MV Mini documentation
+
+Copyright (c) 2026, Donald Montaine
+
+The documentation of MV Mini -- the book (book/: Using-MV-Mini.pdf and its source
+book.src.html, with its pictures and sample texts) and the README and other Markdown files
+(*.md) -- is licensed under the Creative Commons
+Attribution-ShareAlike 4.0 International License (CC BY-SA 4.0).
+
+You are free to share (copy and redistribute in any medium or format) and to adapt (remix,
+transform and build upon) the material for any purpose, even commercially, under these terms:
+
+  - Attribution: give appropriate credit, provide a link to the license, and indicate if
+    changes were made.
+  - ShareAlike: if you remix, transform or build upon the material, you must distribute
+    your contributions under the same license as the original.
+  - No additional restrictions: you may not apply legal terms or technological measures
+    that legally restrict others from doing anything the license permits.
+
+This is a summary, not the license.  The full legal code is at
+  https://creativecommons.org/licenses/by-sa/4.0/legalcode
+and the summary at
+  https://creativecommons.org/licenses/by-sa/4.0/
+
+The software itself, including program code shown in the documentation, is under the BSD
+2-Clause License: see LICENSE.

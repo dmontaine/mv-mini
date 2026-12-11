@@ -1,0 +1,123 @@
+#module "mvmini"
+#import "std/containers"
+using containers
+'' CSV and JSON, for moving records in and out of MV Mini.  Plain functions, client side.
+
+'' Parses CSV text into rows; each row is a dynamic array of its cells (cells joined by
+'' an IM, which no cell can hold once marks are refused).  FALSE on an unclosed quote.
+public function ParseCsv( byref text as const string, rows as Array( of string ) ) as boolean
+    dim as string IMk = IM
+    dim as string cell, row
+    dim as boolean inQ = FALSE, any_ = FALSE
+    dim as long n = len( text )
+    dim as long i = 1
+    if( left( text, 3 ) = chr( &hEF, &hBB, &hBF ) ) then i = 4
+    while( i <= n )
+        dim as string c = mid( text, i, 1 )
+        if( inQ ) then
+            if( c = """" ) then
+                if( mid( text, i + 1, 1 ) = """" ) then
+                    cell &= """" : i += 1
+                else
+                    inQ = FALSE
+                end if
+            else
+                cell &= c
+            end if
+        else
+            select case c
+            case """"
+                inQ = TRUE : any_ = TRUE
+            case ","
+                row &= cell & IMk : cell = "" : any_ = TRUE
+            case chr( 13 )
+                '' part of CRLF: skipped
+            case chr( 10 )
+                if( any_ orelse ( len( cell ) > 0 ) ) then rows.Push( row & cell )
+                row = "" : cell = "" : any_ = FALSE
+            case else
+                cell &= c : any_ = TRUE
+            end select
+        end if
+        i += 1
+    wend
+    if( inQ ) then return FALSE
+    if( any_ orelse ( len( cell ) > 0 ) ) then rows.Push( row & cell )
+    return TRUE
+end function
+
+public function CsvCell( byref s as const string ) as string
+    if( ( instr( s, "," ) = 0 ) andalso ( instr( s, """" ) = 0 ) andalso ( instr( s, chr( 10 ) ) = 0 ) andalso ( instr( s, chr( 13 ) ) = 0 ) ) then
+        return s
+    end if
+    dim as string r = """"
+    for i as long = 1 to len( s )
+        if( mid( s, i, 1 ) = """" ) then r &= """"
+        r &= mid( s, i, 1 )
+    next
+    return r & """"
+end function
+
+
+public function JsonString( byref s as const string ) as string
+    dim as string r = """"
+    for i as long = 1 to len( s )
+        dim as long c = asc( s, i )
+        select case c
+        case 34 : r &= "\"""
+        case 92 : r &= "\\"
+        case 10 : r &= "\n"
+        case 13 : r &= "\r"
+        case 9  : r &= "\t"
+        case is < 32 : r &= "\u00" & lcase( hex( c, 2 ) )
+        case else : r &= chr( c )
+        end select
+    next
+    return r & """"
+end function
+
+'' a field as JSON: a string, an array of values, or an array holding arrays of subvalues
+public function JsonField( byref f as const string ) as string
+    if( ( instr( f, VM ) = 0 ) andalso ( instr( f, SVM ) = 0 ) ) then return JsonString( f )
+    dim as string r = "["
+    for v as long = 1 to DCount( f, VM )
+        dim as string vl = Part( f, VM, v )
+        r &= iif( v > 1, ",", "" )
+        if( instr( vl, SVM ) = 0 ) then
+            r &= JsonString( vl )
+        else
+            r &= "["
+            for s as long = 1 to DCount( vl, SVM )
+                r &= iif( s > 1, ",", "" ) & JsonString( Part( vl, SVM, s ) )
+            next
+            r &= "]"
+        end if
+    next
+    return r & "]"
+end function
+
+
+'' One CSV line from cells (FM between them).
+public function CsvLine( byref cells as const string ) as string
+    dim as string r = ""
+    dim as long n = DCount( cells, FM )
+    for i as long = 1 to n
+        r &= iif( i > 1, ",", "" ) & CsvCell( Part( cells, FM, i ) )
+    next
+    return r
+end function
+
+'' A record as a JSON object.  names: FM between them, one per field ("" or missing: the
+'' field's number is used, as "1", "2" ...).  Empty fields are left out.
+public function RecordToJson( byref id as const string, byref rec as const string, byref names as const string = "" ) as string
+    dim as string r = "{""_id"":" & JsonString( id )
+    dim as long n = DCount( rec, FM )
+    for f as long = 1 to n
+        dim as string v = Part( rec, FM, f )
+        if( len( v ) = 0 ) then continue for
+        dim as string nm = Part( names, FM, f )
+        if( len( nm ) = 0 ) then nm = str( f )
+        r &= "," & JsonString( nm ) & ":" & JsonField( v )
+    next
+    return r & "}"
+end function

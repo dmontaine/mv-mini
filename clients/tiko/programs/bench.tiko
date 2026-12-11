@@ -1,0 +1,196 @@
+'' bench -- times MV Mini's common operations through mvmini-server, from tiko, so one version
+'' can be compared with the next (and tiko with Pascal and Python: their benches do the same steps).
+''
+''     bench [N] [WHERE]      defaults 20000 and $MVMINI_WHERE or 127.0.0.1:7171
+''                            (token from $MVMINI_TOKEN, TLS roots from $MVMINI_TLS_CA)
+''
+'' Each line is: the operation, how many, the time, and the operations per second.  The files
+'' BENCH and BENCHS are emptied first; run it on an idle machine, a few times, and keep the best
+'' of each line.
+#import "../mvmini"
+#import "std/containers"
+
+using containers
+
+dim shared as mvmini.Database db
+dim shared as long failures = 0
+
+sub Report( byref what as const string, byval n as long, byval secs as double )
+    dim as double rate = iif( secs > 0, n / secs, 0 )
+    print left( what & space( 28 ), 28 ) & right( space( 9 ) & n, 9 ) & right( space( 10 ) & str( int( secs * 1000 ) ) & " ms", 12 ) _
+        & right( space( 12 ) & str( int( rate ) ), 12 ) & " /s"
+end sub
+
+sub Need( byval st as long, byref what as const string )
+    if( st <> mvmini.MV_OK ) then
+        failures += 1
+        if( failures <= 5 ) then print "  ! " & what & ": " & st & " " & db.LastError( )
+    end if
+end sub
+
+function Shown( byref s as const string ) as string
+    dim as string r = ""
+    for i as long = 1 to mvmini.DCount( s, mvmini.FM )
+        r &= iif( i > 1, " | ", "" ) & mvmini.Part( s, mvmini.FM, i )
+    next
+    return r
+end function
+
+function MakeRec( byval i as long ) as string
+    dim as string FM = mvmini.FM, VM = mvmini.VM
+    return "Name " & i & FM & "City" & ( i mod 50 ) & FM & "555-" & right( "0000" & i, 4 ) & VM & "555-9" & ( i mod 1000 ) _
+        & FM & str( 18000 + ( i mod 3000 ) ) & FM & string( 60, chr( 65 + ( i mod 26 ) ) )
+end function
+
+const USAGE as string = "bench [N] [WHERE]"
+mvmini.CheckArgs( USAGE, 2 )
+dim as long n = iif( len( command( 1 ) ) > 0, mvmini.ArgInt( USAGE, "N", command( 1 ), 1, 1000000000 ), 20000 )
+dim as string where = command( 2 )
+if( len( where ) = 0 ) then where = environ( "MVMINI_WHERE" )
+if( len( where ) = 0 ) then where = "127.0.0.1:7171"
+if( db.ConnectTo( where, environ( "MVMINI_TOKEN" ), environ( "MVMINI_TLS_CA" ) ) <> mvmini.MV_OK ) then
+    dim as long f = freefile
+    open err for output as #f
+    print #f, "connect: " & db.LastError( )
+    close #f
+    end 1
+end if
+dim as string stats
+discard db.Stats( stats )
+print "MV Mini tiko bench: N = " & n & ", server " & where & " (MV Mini " & mvmini.Extract( stats, 1 ) & ")"
+
+db.DeleteFile( "BENCH" ) : db.DeleteFile( "BENCHS" )
+Need( db.CreateFile( "BENCH" ), "CreateFile" )
+Need( db.CreateFile( "BENCHS" ), "CreateFile" )
+Need( db.SetFileSync( "BENCH", mvmini.MV_SYNC_OFF ), "SetFileSync" )
+
+dim as double t
+dim as string rec, ids, missing
+dim as long m
+
+'' writes without fsync: the engine's own cost
+t = timer( )
+for i as long = 1 to n
+    Need( db.Write( "BENCH", str( i ), MakeRec( i ) ), "Write" )
+next
+Report( "write (sync off)", n, timer( ) - t )
+
+'' writes with fsync: the disk's cost (fewer, it is slow)
+m = n \ 20 : if( m < 50 ) then m = 50
+t = timer( )
+for i as long = 1 to m
+    Need( db.Write( "BENCHS", str( i ), MakeRec( i ) ), "Write sync" )
+next
+Report( "write (sync on)", m, timer( ) - t )
+
+'' transactions of 10 writes each, synced and journaled
+t = timer( )
+for i as long = 1 to m \ 10
+    Need( db.BeginTransaction( ), "Begin" )
+    for j as long = 1 to 10
+        Need( db.Write( "BENCHS", "T" & i & "." & j, MakeRec( j ) ), "Write txn" )
+    next
+    Need( db.Commit( ), "Commit" )
+next
+Report( "commit of 10 (sync on)", m \ 10, timer( ) - t )
+
+'' reads, in a scattered order
+t = timer( )
+for i as long = 1 to n
+    Need( db.Read( "BENCH", str( 1 + ( ( i * 7919 ) mod n ) ), rec ), "Read" )
+next
+Report( "read", n, timer( ) - t )
+
+'' rewrites under a lock
+m = n \ 4
+t = timer( )
+for i as long = 1 to m
+    Need( db.ReadU( "BENCH", str( i ), rec ), "ReadU" )
+    Need( db.Write( "BENCH", str( i ), rec & mvmini.FM & "x" ), "Write after ReadU" )
+next
+Report( "ReadU + Write", m, timer( ) - t )
+
+'' many at once
+dim as Array( of string ) recs
+dim as long batch = 100
+t = timer( )
+for i as long = 1 to n \ batch
+    ids = ""
+    for j as long = 1 to batch
+        ids &= iif( j > 1, mvmini.FM, "" ) & str( ( i - 1 ) * batch + j )
+    next
+    Need( db.ReadMany( "BENCH", ids, recs, missing ), "ReadMany" )
+next
+Report( "ReadMany of 100", n \ batch, timer( ) - t )
+
+'' select and count
+t = timer( )
+for i as long = 1 to 10
+    Need( db.SelectAll( "BENCH", ids ), "SelectAll" )
+next
+Report( "SelectAll (" & n & " ids)", 10, timer( ) - t )
+
+t = timer( )
+dim as string after = ""
+m = 0
+do
+    Need( db.SelectPage( "BENCH", after, 500, ids ), "SelectPage" )
+    m += 1
+    if( len( ids ) = 0 ) then exit do
+    after = mvmini.Part( ids, mvmini.FM, mvmini.DCount( ids, mvmini.FM ) )
+    if( m > n ) then exit do
+loop
+Report( "SelectPage of 500, all", m, timer( ) - t )
+
+'' indexes: one with 50 values (low cardinality), one nearly unique
+t = timer( )
+Need( db.CreateIndex( "BENCH", 2 ), "CreateIndex 2" )
+Report( "CreateIndex (50 values)", n, timer( ) - t )
+t = timer( )
+Need( db.CreateIndex( "BENCH", 4, "N" ), "CreateIndex 4" )
+Report( "CreateIndex (3000 values, N)", n, timer( ) - t )
+
+m = 2000
+t = timer( )
+for i as long = 1 to m
+    Need( db.Find( "BENCH", 4, str( 18000 + ( ( 1 + ( ( i - 1 ) mod n ) ) mod 3000 ) ), ids ), "Find indexed" )  '' a value record 1..n has
+next
+Report( "Find, indexed", m, timer( ) - t )
+t = timer( )
+for i as long = 1 to 200
+    Need( db.FindRange( "BENCH", 4, "18100", "18200", ids ), "FindRange" )
+next
+Report( "FindRange (100 keys)", 200, timer( ) - t )
+
+'' writes that keep two indexes up to date
+m = n \ 4
+t = timer( )
+for i as long = 1 to m
+    Need( db.Write( "BENCH", str( i ), MakeRec( i + 7 ) ), "Write indexed" )
+next
+Report( "write, 2 indexes", m, timer( ) - t )
+
+'' ids and sequences
+m = 2000
+t = timer( )
+for i as long = 1 to m
+    Need( db.NextId( "BENCH", rec ), "NextId" )
+next
+Report( "NextId", m, timer( ) - t )
+
+'' compaction and size
+dim as string info
+Need( db.FileInfo( "BENCH", info ), "FileInfo" )
+print "  BENCH before compact (FileInfo): " & Shown( info )
+t = timer( )
+Need( db.Compact( "BENCH" ), "Compact" )
+Report( "Compact", 1, timer( ) - t )
+Need( db.FileInfo( "BENCH", info ), "FileInfo" )
+print "  BENCH after compact  (FileInfo): " & Shown( info )
+
+
+db.Close( )
+if( failures > 0 ) then
+    print failures & " calls failed"
+    end 1
+end if

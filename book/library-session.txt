@@ -1,0 +1,16 @@
+addbook The Analytical Engine | Ada Lovelace; Charles Babbage | 1843 | 978-0-00-000001-1 | 2
+addbook Notes on Programming | Grace Hopper | 1952 | 978-0-00-000002-2 | 1
+addbook Ελληνικά για αρχάριους | Νίκος Καζαντζάκης | 1950 | 978-0-00-000003-3 | 1
+addmember Zoë Müller | zoe@example.org
+addmember Bob Smith | bob@example.org
+books
+author charles babbage
+lend 2 1
+lend 2 2
+lend 1 1 -3
+lend 1 2 30
+show 1
+overdue
+return 1 1
+members
+quit

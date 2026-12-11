@@ -1,0 +1,61 @@
+'' contacts -- the example-embedded program of MV Mini 0.2, through mvmini-server: a dictionary,
+'' named fields with conversions, an index on a multivalued field, and an update under a lock.
+''
+''     contacts [WHERE]        default $MVMINI_WHERE or 127.0.0.1:7171
+#import "../mvmini"
+
+mvmini.CheckArgs( "contacts [WHERE]", 1 )
+dim shared as mvmini.Database db
+
+'' a call whose 'already there' answer is fine (the second run)
+sub Quietly( byval st as long )
+    if( ( st <> mvmini.MV_OK ) andalso ( st <> mvmini.MV_FILE_EXISTS ) andalso ( st <> mvmini.MV_INDEX_EXISTS ) ) then
+        dim as long f = freefile
+        open err for output as #f
+        print #f, db.LastError( )
+        close #f
+        end 1
+    end if
+end sub
+
+if( db.ConnectEnv( command( 1 ) ) <> mvmini.MV_OK ) then
+    dim as long f = freefile
+    open err for output as #f
+    print #f, "connect: " & db.LastError( )
+    close #f
+    end 1
+end if
+
+'' a file, a dictionary (optional), an index on a multivalued field
+Quietly( db.CreateFile( "CONTACTS" ) )
+Quietly( db.DefineField( "CONTACTS", "NAME", 1, "", "", "Full name" ) )
+Quietly( db.DefineField( "CONTACTS", "CITY", 2, "MCU" ) )
+Quietly( db.DefineField( "CONTACTS", "PHONES", 3, "", "", "Phone numbers, multivalued" ) )
+Quietly( db.DefineField( "CONTACTS", "BORN", 4, "D4/", "D4/" ) )
+Quietly( db.CreateIndex( "CONTACTS", 3 ) )
+
+dim as string FM = mvmini.FM, VM = mvmini.VM
+dim as string id
+Quietly( db.NextId( "CONTACTS", id ) )
+Quietly( db.Write( "CONTACTS", id, "Zoë Müller" & FM & "Zürich" & FM & "555-0101" & VM & "555-0102" ) )
+Quietly( db.WriteNamed( "CONTACTS", id, "BORN", "12/10/1815" ) )
+
+'' read it back, by number and by name
+dim as string rec, born, ids
+Quietly( db.Read( "CONTACTS", id, rec ) )
+print "record " & id & ": " & mvmini.Extract( rec, 1 ) & ", phones: " & mvmini.DCount( mvmini.Extract( rec, 3 ), VM )
+Quietly( db.ReadNamed( "CONTACTS", id, "BORN", born ) )
+print "born: " & born & "  (stored as day " & mvmini.Extract( rec, 4 ) & ")"
+
+'' find by any one of the values of a multivalued field: a list is a dynamic array, FM between
+Quietly( db.Find( "CONTACTS", 3, "555-0102", ids ) )
+dim as string shown
+for i as long = 1 to mvmini.DCount( ids, FM )
+    shown &= iif( i > 1, ", ", "" ) & mvmini.Part( ids, FM, i )
+next
+print "555-0102 belongs to: " & shown
+
+'' update under a lock
+Quietly( db.ReadU( "CONTACTS", id, rec ) )
+Quietly( db.Write( "CONTACTS", id, mvmini.Replace( rec, 3, -1, 0, "555-0103" ) ) )    '' Write releases the lock
+db.Close( )

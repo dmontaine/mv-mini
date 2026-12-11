@@ -1,0 +1,35 @@
+'' example_client -- MV Mini used like PostgreSQL or MySQL: through mvmini-server.
+''
+''     mvmini-server ./served-data &                   (prints where its token is)
+''     MVMINI_TOKEN=$(cat served-data/server.token) ./example_client [WHERE]
+''
+'' WHERE defaults to $MVMINI_WHERE, then 127.0.0.1:7171.
+#import "../mvmini"
+
+mvmini.CheckArgs( "example_client [WHERE]", 1 )
+dim as mvmini.Database db
+if( db.ConnectEnv( command( 1 ) ) <> mvmini.MV_OK ) then
+    dim as long f = freefile
+    open err for output as #f
+    print #f, "connect: " & db.LastError( )
+    close #f
+    end 1
+end if
+
+discard db.CreateFile( "STOCK" )
+dim as string rec
+dim as long qty
+'' wait up to 2 seconds if another program has the record locked
+dim as long st = db.ReadU( "STOCK", "WIDGET", rec, 2000 )
+if( ( st = mvmini.MV_OK ) orelse ( st = mvmini.MV_NOT_FOUND ) ) then
+    qty = valint( mvmini.Extract( rec, 1 ) ) + 1
+    st = db.Write( "STOCK", "WIDGET", mvmini.Replace( rec, 1, 0, 0, str( qty ) ) )
+end if
+if( st = mvmini.MV_OK ) then
+    print "widgets in stock: " & qty
+elseif( st = mvmini.MV_LOCKED ) then
+    print "someone else is updating WIDGET: " & db.LastError( )
+else
+    print "error: " & db.LastError( )
+end if
+db.Close( )

@@ -1,0 +1,949 @@
+'' Tests for the tiko client, against the real mvmini-server.
+''
+''     cd clients/tiko && tiko build && bin/test_mvmini
+''
+'' The server is $MVMINI_SERVER, else the repository's bin/mvmini-server (build it with build.sh).
+'' Each server runs on a temporary folder, on a port from 7820-7849, and is stopped at the end.
+'' The TLS tests need openssl to make a throwaway certificate, and are skipped without it; the
+'' Lua tests need a server with Lua (--lua-dir), and are skipped when it says it has none.  The
+'' programs in bin/ are run as a user would run them.
+#cmdline "-mt"
+#import "std/containers"
+#import "std/process"
+#import "std/fs"
+#import "std/net"
+#import "std/os"
+#import "./mvmini"
+using containers
+
+const TOKEN as string = "tiko-test-token-0123456789"
+
+extern "C"
+    declare function c_realpath alias "realpath" ( byval p as const zstring ptr, byval r as zstring ptr ) as zstring ptr
+    declare function c_chmod alias "chmod" ( byval p as const zstring ptr, byval mode as ulong ) as long
+end extern
+
+dim shared as long passed, failed
+dim shared as string FM, VM, SVM, here, repo, tmp
+
+sub Check( byval cond as boolean, byref what as const string )
+    if( cond ) then
+        passed += 1
+    else
+        failed += 1
+        print "FAIL: " & what
+    end if
+end sub
+
+sub Eq( byref got as const string, byref want as const string, byref what as const string )
+    Check( got = want, what & ": got '" & mvmini.ShowMarks( got ) & "', want '" & mvmini.ShowMarks( want ) & "'" )
+end sub
+
+sub EqN( byval got as longint, byval want as longint, byref what as const string )
+    Check( got = want, what & ": got " & got & ", want " & want )
+end sub
+
+function Has( byref text as const string, byref want as const string ) as boolean
+    return instr( text, want ) > 0
+end function
+
+function Joined( byref a as const string, byref b as const string = "", byref c as const string = "" ) as string
+    dim as string r = a
+    if( len( b ) > 0 ) then r &= FM & b
+    if( len( c ) > 0 ) then r &= FM & c
+    return r
+end function
+
+'' ---------------------------------------------------------------- servers
+
+function PortInUse( byval port as long ) as boolean
+    dim as net.TcpStream t
+    dim as net.NetResultBool r = t.ConnectHost( "127.0.0.1", cast( ushort, port ), 300 )
+    if( r.IsOk( ) ) then discard t.Close( ) : return TRUE
+    return FALSE
+end function
+
+dim shared as long nextPort = 7820
+function FreePort( ) as long
+    while( nextPort <= 7849 )
+        dim as long p = nextPort
+        nextPort += 1
+        if( PortInUse( p ) = FALSE ) then return p
+    wend
+    print "no free port left in 7820-7849"
+    end 1
+end function
+
+type Server
+    as process.Child ptr child
+    as string where
+    as string folder
+    as long port
+end type
+
+dim shared as Array( of Server ptr ) servers
+
+function ServerExe( ) as string
+    dim as string p = environ( "MVMINI_SERVER" )
+    if( len( p ) > 0 ) then return p
+    return repo & "/bin/mvmini-server"
+end function
+
+'' mvmini-server on tmp/nm, on TCP with the test token (or a Unix socket); 0 when it did not start
+function StartServer( byref nm as const string, extra as Array( of string ), byval unix_ as boolean = FALSE ) as Server ptr
+    dim as Server ptr s = new Server
+    s->folder = tmp & "/" & nm
+    dim as string tok = tmp & "/" & nm & ".token"
+    discard fs.WriteAllText( tok, TOKEN )
+    c_chmod( tok, &o600 )                        '' the server refuses a token file others can read
+    dim as process.Command c = process.Command( ServerExe( ) )
+    c.Arg( s->folder )
+    if( unix_ ) then
+        s->where = "unix:" & tmp & "/" & nm & ".sock"
+        c.Arg( "--host" ).Arg( s->where )
+    else
+        s->port = FreePort( )
+        s->where = "127.0.0.1:" & s->port
+        c.Arg( "--port" ).Arg( str( s->port ) ).Arg( "--token-file" ).Arg( tok )
+    end if
+    for i as long = 0 to extra.Count( ) - 1
+        c.Arg( extra[i] )
+    next
+    c.EnvRemove( "MVMINI_TOKEN" )                 '' the test's token is in the token file
+    c.StdinFrom( process.STDIO_NULL ).StdoutTo( process.STDIO_NULL ).StderrTo( process.STDIO_NULL )
+    s->child = new process.Child
+    dim as process.ProcResultBool r = s->child->Spawn( c )
+    if( r.IsOk( ) = FALSE ) then
+        print "cannot start " & ServerExe( ) & ": " & r.Failure( ).Message( )
+        delete s->child
+        delete s
+        return 0
+    end if
+    servers.Push( s )
+    for k as long = 1 to 100                      '' until it answers
+        if( unix_ ) then
+            if( fs.Exists( mid( s->where, 6 ) ) ) then return s
+        elseif( PortInUse( s->port ) ) then
+            return s
+        end if
+        dim as process.ProcResultMaybe gone = s->child->TryWait( )
+        if( gone.IsOk( ) andalso gone.Value( ).HasValue( ) ) then return 0
+        sleep 50, 1
+    next
+    return 0
+end function
+
+sub StopServers( )
+    for i as long = 0 to servers.Count( ) - 1
+        dim as Server ptr s = servers[i]
+        discard s->child->Terminate( )
+        dim as process.ProcResultMaybe r = s->child->WaitTimeout( 10000 )
+        if( ( r.IsOk( ) = FALSE ) orelse ( r.Value( ).HasValue( ) = FALSE ) ) then
+            discard s->child->Kill( )
+            discard s->child->Wait( )
+        end if
+        delete s->child
+        delete s
+    next
+    servers.Clear( )
+end sub
+
+'' a connected Database, or a failed check
+function Open_( byref db as mvmini.Database, byref where as const string, byref what as const string ) as boolean
+    dim as long st = db.ConnectTo( where, TOKEN )
+    Check( st = mvmini.MV_OK, what & ": connect " & where & ": " & db.LastError( ) )
+    return st = mvmini.MV_OK
+end function
+
+'' ---------------------------------------------------------------- the numbers agree with the server's
+
+'' NAME = 123; pairs of a Pascal source, for names starting with one of prefixes ("," between)
+sub PascalConsts( byref src as const string, names as Array( of string ), values as Map( of string, long ) )
+    dim as long n = len( src ), i = 1
+    while( i <= n )
+        dim as long c = asc( src, i )
+        dim as boolean wordStart = ( i = 1 )
+        if( i > 1 ) then
+            dim as long b = asc( src, i - 1 )
+            wordStart = ( ( b < 48 ) orelse ( b > 57 ) ) andalso ( ( b < 65 ) orelse ( b > 90 ) ) andalso _
+                        ( ( b < 97 ) orelse ( b > 122 ) ) andalso ( b <> 95 )
+        end if
+        if( wordStart andalso ( ( mid( src, i, 4 ) = "CMD_" ) orelse ( mid( src, i, 3 ) = "MV_" ) ) ) then
+            dim as long j = i
+            while( j <= n )
+                dim as long d = asc( src, j )
+                if( ( ( d >= 65 ) andalso ( d <= 90 ) ) orelse ( ( d >= 48 ) andalso ( d <= 57 ) ) orelse ( d = 95 ) ) then
+                    j += 1
+                else
+                    exit while
+                end if
+            wend
+            dim as string nm = mid( src, i, j - i )
+            dim as long k = j
+            while( ( k <= n ) andalso ( mid( src, k, 1 ) = " " ) )
+                k += 1
+            wend
+            if( ( mid( src, k, 1 ) = "=" ) andalso ( mid( src, k + 1, 1 ) <> "=" ) ) then
+                k += 1
+                while( ( k <= n ) andalso ( mid( src, k, 1 ) = " " ) )
+                    k += 1
+                wend
+                dim as long q = k
+                while( ( q <= n ) andalso ( mid( src, q, 1 ) >= "0" ) andalso ( mid( src, q, 1 ) <= "9" ) )
+                    q += 1
+                wend
+                if( ( q > k ) andalso ( mid( src, q, 1 ) = ";" ) andalso ( values.Contains( nm ) = FALSE ) ) then
+                    names.Push( nm )
+                    values.Put( nm, valint( mid( src, k, q - k ) ) )
+                end if
+            end if
+            i = j
+        else
+            i += 1
+        end if
+    wend
+end sub
+
+'' the text after "NAME = " up to ";" in a Pascal source
+function PascalValue( byref src as const string, byref nm as const string ) as string
+    dim as long p = instr( src, chr( 10 ) & "  " & nm & " = " )
+    if( p = 0 ) then p = instr( src, " " & nm & " = " )
+    if( p = 0 ) then return "(missing)"
+    p = instr( p, src, "= " ) + 2
+    dim as long e = instr( p, src, ";" )
+    dim as string v = mid( src, p, e - p )
+    if( left( v, 1 ) = "'" ) then v = mid( v, 2, len( v ) - 2 )
+    return v
+end function
+
+sub TestNumbers( )
+    dim as string pas = repo & "/mvmini/mvmini.pas"
+    if( fs.Exists( pas ) = FALSE ) then
+        print "skipped: the numbers check (no " & pas & ")"
+        exit sub
+    end if
+    dim as fs.FsResultUStr t = fs.ReadAllText( pas )
+    Check( t.IsOk( ), "read " & pas )
+    if( t.IsOk( ) = FALSE ) then exit sub
+    dim as string src = t.Value( )
+    Eq( PascalValue( src, "MVMINI_VERSION" ), mvmini.VERSION, "VERSION is mvmini.pas's MVMINI_VERSION" )
+    Eq( PascalValue( src, "PROTOCOL" ), str( mvmini.PROTOCOL ), "PROTOCOL is mvmini.pas's" )
+    Eq( PascalValue( src, "MIN_PROTOCOL" ), str( mvmini.MIN_PROTOCOL ), "MIN_PROTOCOL is mvmini.pas's" )
+
+    dim as Array( of string ) mine
+    dim as Map( of string, long ) myValue
+    #macro N_( x )
+        mine.Push( #x ) : myValue.Put( #x, mvmini.x )
+    #endmacro
+    N_( CMD_HELLO ) : N_( CMD_CREATEFILE ) : N_( CMD_DELETEFILE ) : N_( CMD_LISTFILES ) : N_( CMD_COMPACT )
+    N_( CMD_READ ) : N_( CMD_READU ) : N_( CMD_WRITE ) : N_( CMD_WRITEU ) : N_( CMD_DELETE ) : N_( CMD_EXISTS )
+    N_( CMD_READV ) : N_( CMD_WRITEV ) : N_( CMD_SELECT ) : N_( CMD_COUNT ) : N_( CMD_NEXTID ) : N_( CMD_LOCK )
+    N_( CMD_UNLOCK ) : N_( CMD_UNLOCKALL ) : N_( CMD_CREATEINDEX ) : N_( CMD_DELETEINDEX ) : N_( CMD_LISTINDEXES )
+    N_( CMD_FIND ) : N_( CMD_DEFINEFIELD ) : N_( CMD_REMOVEFIELD ) : N_( CMD_GETFIELD ) : N_( CMD_LISTFIELDS )
+    N_( CMD_CALL ) : N_( CMD_LISTEXT ) : N_( CMD_PING ) : N_( CMD_READMANY ) : N_( CMD_WRITEMANY )
+    N_( CMD_READSTAMP ) : N_( CMD_WRITEIF ) : N_( CMD_SELECTPAGE ) : N_( CMD_FINDRANGE ) : N_( CMD_FINDPREFIX )
+    N_( CMD_BEGIN ) : N_( CMD_COMMIT ) : N_( CMD_ROLLBACK ) : N_( CMD_INTXN ) : N_( CMD_LOCKSHARED )
+    N_( CMD_LOCKFILE ) : N_( CMD_UNLOCKFILE ) : N_( CMD_WATCH ) : N_( CMD_UNWATCH ) : N_( CMD_WAITCHANGE )
+    N_( CMD_STATS ) : N_( CMD_SETFILESYNC ) : N_( CMD_SETLIMITS ) : N_( CMD_FILEINFO ) : N_( CMD_NEXTSEQ )
+    N_( CMD_SETSEQ ) : N_( CMD_GETDICT ) : N_( CMD_BACKUP ) : N_( CMD_SETAUDIT ) : N_( CMD_GETAUDIT )
+    N_( MV_OK ) : N_( MV_NOT_FOUND ) : N_( MV_LOCKED ) : N_( MV_NOT_LOCKED ) : N_( MV_NO_FILE )
+    N_( MV_FILE_EXISTS ) : N_( MV_BAD_NAME ) : N_( MV_BAD_UTF8 ) : N_( MV_NO_INDEX ) : N_( MV_INDEX_EXISTS )
+    N_( MV_NOT_OPEN ) : N_( MV_ALREADY_OPEN ) : N_( MV_IN_USE ) : N_( MV_IO ) : N_( MV_CORRUPT )
+    N_( MV_PROTOCOL ) : N_( MV_NETWORK ) : N_( MV_DENIED ) : N_( MV_BAD_ARGUMENT ) : N_( MV_BAD_CONVERSION )
+    N_( MV_NO_EXTENSION ) : N_( MV_EXTENSION_FAILED ) : N_( MV_CHANGED ) : N_( MV_TOO_LARGE ) : N_( MV_FULL )
+    N_( MV_NO_TRANSACTION ) : N_( MV_IN_TRANSACTION ) : N_( MV_REFUSED ) : N_( MV_VERSION ) : N_( MV_USER )
+    N_( MV_SYNC_DEFAULT ) : N_( MV_SYNC_ON ) : N_( MV_SYNC_OFF )
+    #undef N_
+    EqN( mvmini.CMD_LAST, mvmini.CMD_GETAUDIT + 1, "CMD_LAST follows the last command" )
+
+    dim as Array( of string ) theirs
+    dim as Map( of string, long ) theirValue
+    PascalConsts( src, theirs, theirValue )
+    dim as long agree = 0
+    for i as long = 0 to theirs.Count( ) - 1
+        dim as long mv_, tv
+        discard theirValue.TryGet( theirs[i], tv )
+        if( myValue.TryGet( theirs[i], mv_ ) = FALSE ) then
+            Check( FALSE, theirs[i] & " is in mvmini.pas, not in the tiko client" )
+        elseif( tv = mv_ ) then
+            agree += 1
+        else
+            Check( FALSE, theirs[i] & ": " & mv_ & " here, " & tv & " in mvmini.pas" )
+        end if
+    next
+    for i as long = 0 to mine.Count( ) - 1
+        Check( theirValue.Contains( mine[i] ), mine[i] & " is in the tiko client, not in mvmini.pas" )
+    next
+    EqN( agree, mine.Count( ), "every CMD_ and MV_ number agrees with mvmini.pas" )
+end sub
+
+'' ---------------------------------------------------------------- no server needed
+
+sub TestDynamicArrays( )
+    dim as string rec = Joined( "Ann", "a" & VM & "b" & SVM & "c", "x" )
+    Eq( mvmini.Extract( rec, 1 ), "Ann", "Extract field" )
+    Eq( mvmini.Extract( rec, 2, 2 ), "b" & SVM & "c", "Extract value" )
+    Eq( mvmini.Extract( rec, 2, 2, 2 ), "c", "Extract subvalue" )
+    Eq( mvmini.Extract( rec, 9 ), "", "Extract past the end" )
+    EqN( mvmini.DCount( rec, FM ), 3, "DCount" )
+    EqN( mvmini.DCount( "", FM ), 0, "DCount of nothing" )
+    Eq( mvmini.Replace( "", 3, 0, 0, "z" ), FM & FM & "z", "Replace past the end" )
+    Eq( mvmini.Replace( rec, 2, 3, 0, "d" ), Joined( "Ann", "a" & VM & "b" & SVM & "c" & VM & "d", "x" ), "Replace a new value" )
+    Eq( mvmini.Extract( mvmini.Replace( rec, 1, 1, 2, "s" ), 1 ), "Ann" & SVM & "s", "Replace a subvalue" )
+    Eq( mvmini.ShowMarks( mvmini.Replace( "a", 2, -1, 0, "x" ) ), "a^x", "Replace -1 appends" )
+    Eq( mvmini.Insert( rec, 2, 1, 0, "z" ), Joined( "Ann", "z" & VM & "a" & VM & "b" & SVM & "c", "x" ), "Insert" )
+    Eq( mvmini.Remove( rec, 2, 1 ), Joined( "Ann", "b" & SVM & "c", "x" ), "Remove" )
+    dim as long p
+    Check( mvmini.Locate( "b" & SVM & "c", rec, 2, 0, p ) andalso ( p = 2 ), "Locate finds" )
+    Check( ( mvmini.Locate( "q", rec, 2, 0, p ) = FALSE ) andalso ( p = 3 ), "Locate says where it would go" )
+    Eq( mvmini.PadText( "Zoë", 5 ) & "|", "Zoë  |", "PadText counts characters" )
+    dim as string assoc = ""
+    mvmini.AssocAppend( assoc, "2,3", "ann" & FM & "10" )
+    mvmini.AssocAppend( assoc, "2,3", "bob" & FM & "20" )
+    EqN( mvmini.AssocCount( assoc, "2,3" ), 2, "AssocCount" )
+    Eq( mvmini.AssocGet( assoc, "2,3", 2 ), "bob" & FM & "20", "AssocGet" )
+    EqN( mvmini.AssocFind( assoc, 2, "bob" ), 2, "AssocFind" )
+    dim as mvmini.Record r = mvmini.Record( rec )
+    Eq( r.V( 2, 1 ), "a", "Record.V" )
+    r.Append( 2, "q" )
+    EqN( r.Values( 2 ), 3, "Record.Append" )
+    Check( mvmini.IsValidUtf8( "Zoë" ) andalso ( mvmini.IsValidUtf8( chr( 255 ) ) = FALSE ), "IsValidUtf8" )
+    Eq( mvmini.StatusText( mvmini.MV_LOCKED ), "locked by another session", "StatusText" )
+end sub
+
+sub ConvOut( byref internal as const string, byref code as const string, byref want as const string )
+    dim as string r
+    dim as long st = mvmini.OConv( internal, code, r )
+    Check( ( st = mvmini.MV_OK ) andalso ( r = want ), "OConv( " & mvmini.ShowMarks( internal ) & ", " & code & " ): got " & _
+           mvmini.ShowMarks( r ) & " (" & st & "), want " & mvmini.ShowMarks( want ) )
+end sub
+
+sub ConvIn( byref external as const string, byref code as const string, byref want as const string )
+    dim as string r
+    dim as long st = mvmini.IConv( external, code, r )
+    Check( ( st = mvmini.MV_OK ) andalso ( r = want ), "IConv( " & external & ", " & code & " ): got " & r & " (" & st & "), want " & want )
+end sub
+
+sub ConvBad( byref value as const string, byref code as const string, byval outward as boolean )
+    dim as string r
+    dim as long st = iif( outward, mvmini.OConv( value, code, r ), mvmini.IConv( value, code, r ) )
+    EqN( st, mvmini.MV_BAD_CONVERSION, iif( outward, "OConv", "IConv" ) & "( " & value & ", " & code & " ) is refused" )
+end sub
+
+sub TestConversions( )
+    '' the same cases as the Python client's tests
+    ConvOut( "0", "D", "31 DEC 1967" ) : ConvOut( "21530", "DISO", "2026-12-11" ) : ConvOut( "21530", "D4/", "12/11/2026" )
+    ConvOut( "21530", "D4/E", "11/12/2026" ) : ConvOut( "21530", "D2-", "12-11-26" ) : ConvOut( "567", "D", "20 JUL 1969" )
+    ConvOut( "2933628", "DISO", "9999-12-31" ) : ConvOut( "45296", "MTS", "12:34:56" ) : ConvOut( "45296", "MT", "12:34" )
+    ConvOut( "1234567", "MD2,", "12,345.67" ) : ConvOut( "1234567", "MD2,$", "$12,345.67" ) : ConvOut( "-5", "MD2", "-0.05" )
+    ConvOut( "100" & VM & "250", "MD2", "1.00" & VM & "2.50" ) : ConvOut( "ada LOVELACE", "MCT", "Ada Lovelace" )
+    ConvOut( "Zürich", "MCU", "ZüRICH" ) : ConvOut( "Hi", "MX", "4869" ) : ConvOut( "a/b/c", "G1/1", "b" )
+    ConvOut( "abcdef", "T2,3", "bcd" ) : ConvOut( "ab", "R4", "  ab" ) : ConvOut( "", "D", "" )
+    ConvIn( "1969-07-20", "DISO", "567" ) : ConvIn( "07/20/69", "D2/", "567" ) : ConvIn( "20 jul 1969", "D", "567" )
+    ConvIn( "12:34:56", "MT", "45296" ) : ConvIn( "1,234.567", "MD2", "123457" ) : ConvIn( "$1.5", "MD2", "150" )
+    ConvIn( "4869", "MX", "Hi" ) : ConvIn( "  x ", "L5", "x" )
+    ConvBad( "02/30/2026", "D4/", FALSE ) : ConvBad( "abc", "MD2", TRUE ) : ConvBad( "9999999999999999999", "D", TRUE )
+    ConvBad( "2933629", "DISO", TRUE ) : ConvBad( "07/20/99999", "D4/", FALSE ) : ConvBad( "24:00", "MT", FALSE )
+    ConvBad( "x", "L99999", TRUE ) : ConvBad( "x", "Q", TRUE ) : ConvBad( "4", "MX", FALSE )
+    Check( mvmini.IsValidConversion( "MD2,$" ), "IsValidConversion MD2,$" )
+    Check( mvmini.IsValidConversion( "D3/" ) = FALSE, "IsValidConversion D3/ is not" )
+end sub
+
+sub TestCsvJson( )
+    dim as Array( of string ) rows
+    dim as string IMk = mvmini.IM
+    Check( mvmini.ParseCsv( chr( &hEF, &hBB, &hBF ) & "a,""b,""""c""""""" & chr( 13, 10 ) & """x" & chr( 10 ) & "y""," & chr( 10 ), rows ), "ParseCsv" )
+    EqN( rows.Count( ), 2, "ParseCsv: two rows" )
+    if( rows.Count( ) = 2 ) then
+        Eq( rows[0], "a" & IMk & "b,""c""", "ParseCsv: quotes, a BOM, CRLF" )
+        Eq( rows[1], "x" & chr( 10 ) & "y" & IMk, "ParseCsv: a line break inside quotes" )
+    end if
+    Check( mvmini.ParseCsv( """open", rows ) = FALSE, "ParseCsv: a quote never closed" )
+    Eq( mvmini.CsvLine( "a" & FM & "b,""c""" ), "a,""b,""""c""""""", "CsvLine" )
+    Eq( mvmini.JsonField( "1" & VM & "2" & SVM & "3" ), "[""1"",[""2"",""3""]]", "JsonField" )
+    Eq( mvmini.JsonString( "t" & chr( 9 ) & "q""" ), """t\tq\""""", "JsonString" )
+end sub
+
+'' ---------------------------------------------------------------- against the server
+
+sub TestRecords( byref where as const string )
+    dim as mvmini.Database db
+    if( Open_( db, where, "records" ) = FALSE ) then exit sub
+    Eq( db.ServerVersion( ), mvmini.VERSION, "the server's version" )
+    EqN( db.ServerProtocol( ), mvmini.PROTOCOL, "the server's protocol" )
+    Check( db.IsOpen( ) andalso db.IsRemote( ), "IsOpen, IsRemote" )
+    EqN( db.Ping( ), mvmini.MV_OK, "Ping" )
+    EqN( db.CreateFile( "CUST" ), mvmini.MV_OK, "CreateFile" )
+    dim as string names, rec, v
+    discard db.ListFiles( names )
+    dim as long p
+    Check( mvmini.Locate( "CUST", names, 0, 0, p ), "ListFiles has it" )
+    EqN( db.CreateFile( "CUST" ), mvmini.MV_FILE_EXISTS, "CreateFile again" )
+    Check( len( db.LastError( ) ) > 0, "LastError says why" )
+    EqN( db.LastStatus( ), mvmini.MV_FILE_EXISTS, "LastStatus" )
+    dim as string r1 = Joined( "Zoë Ångström", "Paris", "日本" )
+    EqN( db.Write( "CUST", "1", r1 ), mvmini.MV_OK, "Write" )
+    EqN( db.Read( "CUST", "1", rec ), mvmini.MV_OK, "Read" )
+    Eq( rec, r1, "Read gives back what Write wrote" )
+    EqN( db.Exists( "CUST", "1" ), mvmini.MV_OK, "Exists" )
+    EqN( db.Exists( "CUST", "2" ), mvmini.MV_NOT_FOUND, "Exists, not there" )
+    EqN( db.Read( "CUST", "2", rec ), mvmini.MV_NOT_FOUND, "Read, not there" )
+    EqN( db.ReadV( "CUST", "1", 2, v ), mvmini.MV_OK, "ReadV" )
+    Eq( v, "Paris", "ReadV's value" )
+    EqN( db.WriteV( "CUST", "1", 2, "Lyon" ), mvmini.MV_OK, "WriteV" )
+    discard db.Read( "CUST", "1", rec )
+    Eq( mvmini.Extract( rec, 2 ), "Lyon", "WriteV wrote" )
+    dim as Array( of string ) flds
+    EqN( db.ReadArray( "CUST", "1", flds ), mvmini.MV_OK, "ReadArray" )
+    EqN( flds.Count( ), 3, "ReadArray's fields" )
+    flds[2] = "Japan"
+    EqN( db.WriteArray( "CUST", "1", flds ), mvmini.MV_OK, "WriteArray" )
+    discard db.ReadV( "CUST", "1", 3, v )
+    Eq( v, "Japan", "WriteArray wrote" )
+    EqN( db.Write( "CUST", "bad", chr( 255 ) ), mvmini.MV_BAD_UTF8, "Write refuses bad UTF-8" )
+    EqN( db.DeleteRecord( "CUST", "1" ), mvmini.MV_OK, "DeleteRecord" )
+    EqN( db.DeleteRecord( "CUST", "1" ), mvmini.MV_NOT_FOUND, "DeleteRecord again" )
+    dim as string big = string( 3 * 1024 * 1024, "x" )
+    EqN( db.Write( "CUST", "big", big ), mvmini.MV_OK, "Write 3 MB" )
+    discard db.Read( "CUST", "big", rec )
+    Check( rec = big, "Read 3 MB" )
+    dim as long n
+    EqN( db.Count( "CUST", n ), mvmini.MV_OK, "Count" )
+    EqN( n, 1, "Count's number" )
+    EqN( db.Read( "NOFILE", "1", rec ), mvmini.MV_NO_FILE, "Read of a file that is not there" )
+    '' one command as the wire has it
+    dim as Array( of string ) args, results
+    args.Push( str( mvmini.CMD_PING ) )
+    EqN( db.Exec( args, results ), mvmini.MV_OK, "Exec" )
+    Check( ( results.Count( ) = 1 ) andalso ( results[0] = mvmini.VERSION ), "Exec's results" )
+    args.Clear( ) : args.Push( "999" )
+    EqN( db.Exec( args, results ), mvmini.MV_PROTOCOL, "Exec of a command there is not" )
+    EqN( db.Ping( ), mvmini.MV_OK, "and the session goes on" )
+    db.Close( )
+end sub
+
+sub TestMany( byref where as const string )
+    dim as mvmini.Database db
+    if( Open_( db, where, "many" ) = FALSE ) then exit sub
+    discard db.CreateFile( "MANY" )
+    dim as string ids = ""
+    dim as Array( of string ) recs
+    for i as long = 1 to 1200
+        ids &= iif( i > 1, FM, "" ) & i
+        recs.Push( "rec " & i )
+    next
+    EqN( db.WriteMany( "MANY", ids, recs ), mvmini.MV_OK, "WriteMany" )
+    dim as long n
+    discard db.Count( "MANY", n )
+    EqN( n, 1200, "Count after WriteMany" )
+    dim as string missing
+    EqN( db.ReadMany( "MANY", "3" & FM & "nope" & FM & "1200", recs, missing ), mvmini.MV_NOT_FOUND, "ReadMany, one missing" )
+    Check( ( recs.Count( ) = 3 ) andalso ( recs[0] = "rec 3" ) andalso ( recs[1] = "" ) andalso ( recs[2] = "rec 1200" ), "ReadMany's records" )
+    Eq( missing, "nope", "ReadMany's missing" )
+    dim as string all_
+    discard db.SelectAll( "MANY", all_ )
+    Eq( mvmini.Part( all_, FM, 1 ) & "," & mvmini.Part( all_, FM, 2 ) & "," & mvmini.Part( all_, FM, 3 ), "1,2,3", "SelectAll: numbers by value" )
+    EqN( mvmini.DCount( all_, FM ), 1200, "SelectAll: all of them" )
+    dim as string after = "", page, paged = ""
+    do
+        discard db.SelectPage( "MANY", after, 500, page )
+        if( len( page ) = 0 ) then exit do
+        paged &= iif( len( paged ) > 0, FM, "" ) & page
+        after = mvmini.Part( page, FM, mvmini.DCount( page, FM ) )
+    loop
+    Check( paged = all_, "SelectPage, page by page, gives SelectAll's list" )
+    dim as mvmini.SelectList sl
+    EqN( sl.SelectAll( db, "MANY" ), mvmini.MV_OK, "SelectList.SelectAll" )
+    EqN( sl.Count( ), 1200, "SelectList.Count" )
+    dim as string v
+    EqN( db.NextId( "MANY", v ), mvmini.MV_OK, "NextId" )
+    Eq( v, "1201", "NextId's id" )
+    discard db.NextSeq( "INVOICE", v )
+    Eq( v, "1", "NextSeq" )
+    EqN( db.SetSeq( "INVOICE", "100" ), mvmini.MV_OK, "SetSeq" )
+    discard db.NextSeq( "INVOICE", v )
+    Eq( v, "101", "NextSeq after SetSeq" )
+    db.Close( )
+end sub
+
+type Waiter
+    as mvmini.Database ptr db
+    as long st
+    as string rec
+end type
+
+sub WaitForLock( byval p as any ptr )
+    dim as Waiter ptr w = cptr( Waiter ptr, p )
+    w->st = w->db->ReadU( "ACCT", "7", w->rec, 5000 )
+end sub
+
+sub TestLocks( byref where as const string )
+    dim as mvmini.Database a, b
+    if( ( Open_( a, where, "locks a" ) = FALSE ) orelse ( Open_( b, where, "locks b" ) = FALSE ) ) then exit sub
+    discard a.CreateFile( "ACCT" )
+    discard a.Write( "ACCT", "7", "100" )
+    dim as string rec
+    EqN( a.ReadU( "ACCT", "7", rec ), mvmini.MV_OK, "ReadU" )
+    Eq( rec, "100", "ReadU's record" )
+    dim as double t0 = timer( )
+    EqN( b.ReadU( "ACCT", "7", rec, 200 ), mvmini.MV_LOCKED, "ReadU of a record another session holds" )
+    Check( timer( ) - t0 >= 0.15, "it waited the 200 ms first" )
+    EqN( b.Write( "ACCT", "7", "x" ), mvmini.MV_LOCKED, "Write of a record another session holds" )
+    '' b waits; a writes, which releases the lock, and b gets it with the new value
+    dim as Waiter w
+    w.db = @b
+    dim as any ptr th = threadcreate( @WaitForLock, @w, 1024 * 1024 )
+    sleep 200, 1
+    discard a.Write( "ACCT", "7", "150" )
+    threadwait( th )
+    EqN( w.st, mvmini.MV_OK, "the waiting ReadU got the lock" )
+    Eq( w.rec, "150", "with the new value" )
+    EqN( b.Write( "ACCT", "7", "160" ), mvmini.MV_OK, "and wrote" )
+    EqN( a.ReadU( "ACCT", "new", rec ), mvmini.MV_NOT_FOUND, "ReadU of a new record" )
+    EqN( b.Lock( "ACCT", "new" ), mvmini.MV_LOCKED, "which stays locked" )
+    EqN( a.Unlock( "ACCT", "new" ), mvmini.MV_OK, "Unlock" )
+    EqN( a.Unlock( "ACCT", "new" ), mvmini.MV_NOT_LOCKED, "Unlock again" )
+    EqN( a.LockShared( "ACCT", "7" ), mvmini.MV_OK, "LockShared" )
+    EqN( b.LockShared( "ACCT", "7" ), mvmini.MV_OK, "LockShared by two" )
+    EqN( b.Lock( "ACCT", "7" ), mvmini.MV_LOCKED, "Lock of a shared record" )
+    EqN( a.UnlockAll( ), mvmini.MV_OK, "UnlockAll" )
+    EqN( b.UnlockAll( ), mvmini.MV_OK, "UnlockAll b" )
+    EqN( a.LockFile( "ACCT" ), mvmini.MV_OK, "LockFile" )
+    EqN( b.Lock( "ACCT", "7" ), mvmini.MV_LOCKED, "Lock in a locked file" )
+    EqN( a.UnlockFile( "ACCT" ), mvmini.MV_OK, "UnlockFile" )
+    EqN( b.Lock( "ACCT", "7" ), mvmini.MV_OK, "Lock after UnlockFile" )
+    a.Close( )
+    b.Close( )
+end sub
+
+sub TestStamps( byref where as const string )
+    dim as mvmini.Database a, b
+    if( ( Open_( a, where, "stamps a" ) = FALSE ) orelse ( Open_( b, where, "stamps b" ) = FALSE ) ) then exit sub
+    discard a.CreateFile( "ST" )
+    discard a.Write( "ST", "1", "v1" )
+    dim as string rec, stamp
+    EqN( a.ReadStamp( "ST", "1", rec, stamp ), mvmini.MV_OK, "ReadStamp" )
+    discard b.Write( "ST", "1", "v2" )
+    EqN( a.WriteIf( "ST", "1", rec & "!", stamp ), mvmini.MV_CHANGED, "WriteIf after another session wrote" )
+    discard a.ReadStamp( "ST", "1", rec, stamp )
+    EqN( a.WriteIf( "ST", "1", rec & "!", stamp ), mvmini.MV_OK, "WriteIf" )
+    discard b.Read( "ST", "1", rec )
+    Eq( rec, "v2!", "WriteIf wrote" )
+    a.Close( )
+    b.Close( )
+end sub
+
+sub TestTransactions( byref where as const string )
+    dim as mvmini.Database db, other
+    if( ( Open_( db, where, "transactions" ) = FALSE ) orelse ( Open_( other, where, "transactions 2" ) = FALSE ) ) then exit sub
+    discard db.CreateFile( "TX" )
+    EqN( db.BeginTransaction( ), mvmini.MV_OK, "BeginTransaction" )
+    EqN( db.BeginTransaction( ), mvmini.MV_IN_TRANSACTION, "BeginTransaction inside one" )
+    discard db.Write( "TX", "a", "1" )
+    discard db.Write( "TX", "b", "2" )
+    Check( db.InTransaction( ), "InTransaction" )
+    dim as string rec
+    discard db.Read( "TX", "a", rec )
+    Eq( rec, "1", "a transaction reads its own writes" )
+    EqN( other.Exists( "TX", "a" ), mvmini.MV_NOT_FOUND, "another session does not see them yet" )
+    EqN( db.Commit( ), mvmini.MV_OK, "Commit" )
+    Check( db.InTransaction( ) = FALSE, "not InTransaction after Commit" )
+    dim as Array( of string ) recs
+    dim as string missing
+    EqN( other.ReadMany( "TX", "a" & FM & "b", recs, missing ), mvmini.MV_OK, "the other session sees them" )
+    discard db.BeginTransaction( )
+    discard db.Write( "TX", "c", "3" )
+    EqN( db.Rollback( ), mvmini.MV_OK, "Rollback" )
+    EqN( db.Exists( "TX", "c" ), mvmini.MV_NOT_FOUND, "Rollback undid the write" )
+    EqN( db.Commit( ), mvmini.MV_NO_TRANSACTION, "Commit with no transaction" )
+    db.Close( )
+    other.Close( )
+end sub
+
+sub TestIndexesAndDictionary( byref where as const string )
+    dim as mvmini.Database db
+    if( Open_( db, where, "indexes" ) = FALSE ) then exit sub
+    discard db.CreateFile( "PEOPLE" )
+    dim as Array( of string ) recs
+    recs.Push( Joined( "Ann", "Paris", "30" ) ) : recs.Push( Joined( "Bob", "Rome", "45" ) ) : recs.Push( Joined( "Cy", "Paris" & VM & "Rome", "7" ) )
+    discard db.WriteMany( "PEOPLE", "1" & FM & "2" & FM & "3", recs )
+    EqN( db.CreateIndex( "PEOPLE", 2 ), mvmini.MV_OK, "CreateIndex" )
+    EqN( db.CreateIndex( "PEOPLE", 3, "N" ), mvmini.MV_OK, "CreateIndex N" )
+    EqN( db.CreateIndex( "PEOPLE", 2 ), mvmini.MV_INDEX_EXISTS, "CreateIndex again" )
+    dim as string ids, conv
+    discard db.ListIndexes( "PEOPLE", ids )
+    Eq( ids, "2" & FM & "3", "ListIndexes" )
+    EqN( db.IndexConversion( "PEOPLE", 3, conv ), mvmini.MV_OK, "IndexConversion" )
+    Eq( conv, "N", "IndexConversion's code" )
+    EqN( db.IndexConversion( "PEOPLE", 1, conv ), mvmini.MV_NO_INDEX, "IndexConversion with no index" )
+    discard db.Find( "PEOPLE", 2, "Rome", ids )
+    Eq( ids, "2" & FM & "3", "Find, a multivalued field" )
+    discard db.FindRange( "PEOPLE", 3, "8", "45", ids )
+    Eq( ids, "1" & FM & "2", "FindRange, numeric" )
+    discard db.FindPrefix( "PEOPLE", 2, "Par", ids )
+    Eq( ids, "1" & FM & "3", "FindPrefix" )
+    EqN( db.Find( "PEOPLE", 1, "Ann", ids ), mvmini.MV_NO_INDEX, "Find with no index" )
+    EqN( db.DefineField( "PEOPLE", "CITY", 2, "", "", "where they live" ), mvmini.MV_OK, "DefineField" )
+    dim as string names, o, i_, d, f_, os_, is_, ds_
+    discard db.ListFields( "PEOPLE", names )
+    Eq( names, "CITY", "ListFields" )
+    dim as long fno
+    EqN( db.GetField( "PEOPLE", "city", fno, o, i_, d ), mvmini.MV_OK, "GetField, any case" )
+    Check( ( fno = 2 ) andalso ( d = "where they live" ), "GetField's answers" )
+    EqN( db.GetDictionary( "PEOPLE", names, f_, os_, is_, ds_ ), mvmini.MV_OK, "GetDictionary" )
+    Check( ( names = "CITY" ) andalso ( f_ = "2" ) andalso ( ds_ = "where they live" ), "GetDictionary's lists" )
+    EqN( db.FieldNo( "PEOPLE", "CITY" ), 2, "FieldNo" )
+    EqN( db.FieldNo( "PEOPLE", "NOPE" ), 0, "FieldNo of no field" )
+    dim as string info
+    discard db.FileInfo( "PEOPLE", info )
+    Eq( mvmini.Extract( info, 1 ), "3", "FileInfo: the records" )
+    '' named fields, through the conversions
+    discard db.DefineField( "PEOPLE", "BORN", 4, "D4/", "D4/" )
+    EqN( db.WriteNamed( "PEOPLE", "1", "BORN", "12/10/1815" ), mvmini.MV_OK, "WriteNamed" )
+    dim as string v
+    discard db.ReadV( "PEOPLE", "1", 4, v )
+    Eq( v, "-55538", "WriteNamed stores the internal date" )
+    discard db.ReadNamed( "PEOPLE", "1", "BORN", v )
+    Eq( v, "12/10/1815", "ReadNamed converts it back" )
+    EqN( db.WriteNamed( "PEOPLE", "2", "BORN", "02/30/2026" ), mvmini.MV_BAD_CONVERSION, "WriteNamed of a bad date" )
+    discard db.CreateIndex( "PEOPLE", 4 )
+    discard db.FindNamed( "PEOPLE", "BORN", "12/10/1815", ids )
+    Eq( ids, "1", "FindNamed" )
+    db.CacheDictionary( TRUE )
+    discard db.ReadNamed( "PEOPLE", "1", "BORN", v )
+    Eq( v, "12/10/1815", "ReadNamed with the dictionary cached" )
+    db.CacheDictionary( FALSE )
+    '' dictionary maintenance
+    EqN( db.RenameField( "PEOPLE", "CITY", "TOWN" ), mvmini.MV_OK, "RenameField" )
+    discard db.ListFields( "PEOPLE", names )
+    Check( mvmini.Locate( "TOWN", names, 0, 0, fno ) andalso ( mvmini.Locate( "CITY", names, 0, 0, fno ) = FALSE ), "RenameField renamed" )
+    EqN( db.SetFieldConversions( "PEOPLE", "TOWN", "MCU", "" ), mvmini.MV_OK, "SetFieldConversions" )
+    EqN( db.SetFieldDescription( "PEOPLE", "TOWN", "the town" ), mvmini.MV_OK, "SetFieldDescription" )
+    discard db.ReadNamed( "PEOPLE", "2", "TOWN", v )
+    Eq( v, "ROME", "the new output conversion" )
+    dim as string text
+    EqN( db.ExportDictionary( "PEOPLE", text ), mvmini.MV_OK, "ExportDictionary" )
+    Check( Has( text, "TOWN" & chr( 9 ) & "2" & chr( 9 ) & "MCU" & chr( 9 ) & chr( 9 ) & "the town" ), "ExportDictionary's text" )
+    discard db.CreateFile( "PEOPLE2" )
+    EqN( db.ImportDictionary( "PEOPLE2", text ), mvmini.MV_OK, "ImportDictionary" )
+    EqN( db.ImportDictionary( "PEOPLE2", "bad!" & chr( 9 ) & "1" ), mvmini.MV_BAD_NAME, "ImportDictionary checks every line" )
+    EqN( db.CopyDictionary( "PEOPLE", "PEOPLE3" ), mvmini.MV_NO_FILE, "CopyDictionary to no file" )
+    EqN( db.FieldNames( "PEOPLE2", 2, names ), mvmini.MV_OK, "FieldNames" )
+    Eq( names, "TOWN", "FieldNames' names" )
+    dim as string problems
+    EqN( db.CheckRecord( "PEOPLE", Joined( "Dee", "Oslo", "x" ) & FM & "notadate", problems ), mvmini.MV_BAD_CONVERSION, "CheckRecord" )
+    Check( Has( problems, "BORN" ), "CheckRecord names the field" )
+    EqN( db.ClearDictionary( "PEOPLE2" ), mvmini.MV_OK, "ClearDictionary" )
+    discard db.ListFields( "PEOPLE2", names )
+    Eq( names, "", "ClearDictionary cleared it" )
+    EqN( db.RemoveField( "PEOPLE", "TOWN" ), mvmini.MV_OK, "RemoveField" )
+    EqN( db.DeleteIndex( "PEOPLE", 2 ), mvmini.MV_OK, "DeleteIndex" )
+    '' file settings
+    EqN( db.SetFileSync( "PEOPLE", mvmini.MV_SYNC_OFF ), mvmini.MV_OK, "SetFileSync" )
+    EqN( db.SetLimits( "PEOPLE", 100, 4 ), mvmini.MV_OK, "SetLimits" )
+    EqN( db.Write( "PEOPLE", "9", string( 200, "z" ) ), mvmini.MV_TOO_LARGE, "a record over the limit" )
+    discard db.Write( "PEOPLE", "4", "Dee" )
+    EqN( db.Write( "PEOPLE", "5", "Eve" ), mvmini.MV_FULL, "a file at its limit" )
+    EqN( db.Compact( "PEOPLE" ), mvmini.MV_OK, "Compact" )
+    EqN( db.DeleteFile( "PEOPLE2" ), mvmini.MV_OK, "DeleteFile" )
+    discard db.ListFiles( names )
+    Check( mvmini.Locate( "PEOPLE2", names, 0, 0, fno ) = FALSE, "DeleteFile deleted" )
+    db.Close( )
+end sub
+
+sub TestWatchAndOperations( byref where as const string )
+    dim as mvmini.Database a, b
+    if( ( Open_( a, where, "watch a" ) = FALSE ) orelse ( Open_( b, where, "watch b" ) = FALSE ) ) then exit sub
+    discard a.CreateFile( "W" )
+    EqN( a.Watch( "W" ), mvmini.MV_OK, "Watch" )
+    dim as string changes
+    EqN( a.WaitChange( 50, changes ), mvmini.MV_OK, "WaitChange, nothing" )
+    Eq( changes, "", "nothing changed" )
+    discard b.Write( "W", "9", "x" )
+    discard a.WaitChange( 2000, changes )
+    Eq( changes, "W" & VM & "9" & VM & "W", "WaitChange sees a write" )
+    discard b.DeleteRecord( "W", "9" )
+    discard a.WaitChange( 2000, changes )
+    Eq( changes, "W" & VM & "9" & VM & "D", "WaitChange sees a delete" )
+    EqN( a.Unwatch( "W" ), mvmini.MV_OK, "Unwatch" )
+    dim as string info, audit
+    EqN( a.Stats( info ), mvmini.MV_OK, "Stats" )
+    Eq( mvmini.Extract( info, 1 ), mvmini.VERSION, "Stats: the version" )
+    discard a.CreateFile( "AUDIT" )
+    EqN( a.SetAudit( "AUDIT" ), mvmini.MV_OK, "SetAudit" )
+    discard a.GetAudit( audit )
+    Eq( audit, "AUDIT", "GetAudit" )
+    discard a.Write( "W", "1", "audited" )
+    dim as long n
+    discard a.Count( "AUDIT", n )
+    Check( n >= 1, "the audit file has the write" )
+    EqN( a.Write( "AUDIT", "x", "forged" ), mvmini.MV_DENIED, "the audit file is not written by sessions" )
+    discard a.SetAudit( "" )
+    EqN( a.Backup( "/nonexistent/dir/backup" ), mvmini.MV_IO, "Backup to a folder that cannot be made" )
+    dim as string names
+    EqN( a.ListExtensions( names ), mvmini.MV_OK, "ListExtensions" )
+    dim as string reply
+    EqN( a.CallExtension( "NO.SUCH", "", reply ), mvmini.MV_NO_EXTENSION, "CallExtension of nothing" )
+    a.Close( )
+    b.Close( )
+end sub
+
+sub TestConnections( byref where as const string )
+    dim as mvmini.Database db, other
+    EqN( db.ConnectTo( where, "wrong" ), mvmini.MV_DENIED, "a wrong token" )
+    Check( db.IsOpen( ) = FALSE, "not open after a refusal" )
+    if( Open_( db, where, "reconnect" ) = FALSE ) then exit sub
+    EqN( db.ConnectTo( where, TOKEN ), mvmini.MV_ALREADY_OPEN, "Connect when connected" )
+    discard db.CreateFile( "RC" )
+    EqN( db.Lock( "RC", "1" ), mvmini.MV_OK, "Lock" )
+    EqN( db.Reconnect( ), mvmini.MV_OK, "Reconnect" )
+    if( Open_( other, where, "reconnect other" ) ) then
+        EqN( other.Lock( "RC", "1" ), mvmini.MV_OK, "the lock went with the old session" )
+    end if
+    EqN( db.Ping( ), mvmini.MV_OK, "Ping after Reconnect" )
+    db.Close( )
+    EqN( db.Ping( ), mvmini.MV_NOT_OPEN, "Ping after Close" )
+    dim as mvmini.Database c
+    EqN( c.Reconnect( ), mvmini.MV_NOT_OPEN, "Reconnect with no Connect before" )
+    EqN( c.ConnectTo( "127.0.0.1:" & FreePort( ), TOKEN ), mvmini.MV_NETWORK, "a port nobody serves" )
+    EqN( c.ConnectTo( "nohostport", TOKEN ), mvmini.MV_BAD_ARGUMENT, "a WHERE with no port" )
+    EqN( c.Connect( "127.0.0.1", 70000, TOKEN ), mvmini.MV_BAD_ARGUMENT, "a port out of range" )
+    '' ConnectEnv: $MVMINI_WHERE and $MVMINI_TOKEN
+    discard os.SetEnv( "MVMINI_WHERE", where )
+    discard os.SetEnv( "MVMINI_TOKEN", TOKEN )
+    EqN( c.ConnectEnv( ), mvmini.MV_OK, "ConnectEnv" )
+    c.Close( )
+    other.Close( )
+end sub
+
+sub TestUnixSocket( )
+    dim as Array( of string ) none
+    dim as Server ptr s = StartServer( "udb", none, TRUE )
+    Check( s <> 0, "a server on a Unix socket" )
+    if( s = 0 ) then exit sub
+    dim as mvmini.Database db
+    EqN( db.ConnectTo( s->where ), mvmini.MV_OK, "connect over a Unix socket, no token" )
+    discard db.CreateFile( "U" )
+    discard db.Write( "U", "1", "over a socket" )
+    dim as string rec
+    discard db.Read( "U", "1", rec )
+    Eq( rec, "over a socket", "a record over a Unix socket" )
+    db.Close( )
+end sub
+
+sub TestTls( )
+    dim as string crt = tmp & "/srv.crt", key = tmp & "/srv.key"
+    dim as process.Command oc = process.Command( "openssl" )
+    oc.Arg( "req" ).Arg( "-x509" ).Arg( "-newkey" ).Arg( "ec" ).Arg( "-pkeyopt" ).Arg( "ec_paramgen_curve:P-256" )
+    oc.Arg( "-nodes" ).Arg( "-keyout" ).Arg( key ).Arg( "-out" ).Arg( crt ).Arg( "-days" ).Arg( "2" )
+    oc.Arg( "-subj" ).Arg( "/CN=tiko-test" ).Arg( "-addext" ).Arg( "subjectAltName=IP:127.0.0.1,DNS:localhost" )
+    dim as process.ProcResultOutput made = process.Capture( oc )
+    if( ( made.IsOk( ) = FALSE ) orelse ( made.Value( ).Status.Success( ) = FALSE ) ) then
+        print "skipped: TLS (openssl could not make a certificate)"
+        exit sub
+    end if
+    dim as Array( of string ) extra
+    extra.Push( "--tls-cert" ) : extra.Push( crt ) : extra.Push( "--tls-key" ) : extra.Push( key )
+    dim as Server ptr s = StartServer( "tdb", extra )
+    Check( s <> 0, "a server with TLS" )
+    if( s = 0 ) then exit sub
+    dim as mvmini.Database db
+    EqN( db.ConnectTo( "tls:" & s->where, TOKEN, crt ), mvmini.MV_OK, "connect with TLS: " & db.LastError( ) )
+    discard db.CreateFile( "T" )
+    discard db.Write( "T", "1", "secret" )
+    dim as string rec
+    discard db.Read( "T", "1", rec )
+    Eq( rec, "secret", "a record over TLS" )
+    EqN( db.Reconnect( ), mvmini.MV_OK, "Reconnect keeps TLS" )
+    discard db.Read( "T", "1", rec )
+    Eq( rec, "secret", "a record after Reconnect" )
+    db.Close( )
+    EqN( db.ConnectTo( "tls:localhost:" & s->port, TOKEN, crt ), mvmini.MV_OK, "TLS to the name localhost" )
+    db.Close( )
+    dim as mvmini.Database d2, d3, d4, d5
+    EqN( d2.ConnectTo( "tls:" & s->where, TOKEN ), mvmini.MV_NETWORK, "TLS: a certificate from no trusted root" )
+    EqN( d3.UseTls( crt, "db.example.com" ), mvmini.MV_OK, "UseTls with a server name" )
+    EqN( d3.Connect( "127.0.0.1", s->port, TOKEN ), mvmini.MV_NETWORK, "TLS: a certificate for another name" )
+    Check( d4.ConnectTo( s->where, TOKEN, "", 3000 ) <> mvmini.MV_OK, "no TLS to a TLS server: refused" )
+    EqN( d5.UseTls( tmp & "/nonexistent.crt" ), mvmini.MV_BAD_ARGUMENT, "UseTls with a CA file that is not there" )
+end sub
+
+sub TestLua( byref where as const string )
+    dim as Array( of string ) extra
+    extra.Push( "--lua-dir" ) : extra.Push( repo & "/extensions/lua" )
+    extra.Push( "--lua-path" ) : extra.Push( repo & "/clients/lua" )
+    dim as Server ptr s = StartServer( "luasrv", extra )
+    if( s = 0 ) then
+        print "skipped: Lua commands (the server did not start with --lua-dir)"
+        exit sub
+    end if
+    dim as mvmini.Database db
+    if( Open_( db, s->where, "Lua" ) = FALSE ) then exit sub
+    dim as string names, reply
+    discard db.ListExtensions( names )
+    Eq( lcase( names ), "accounts.transfer", "ListExtensions: the Lua command" )
+    discard db.CreateFile( "ACCOUNTS" ) : discard db.CreateFile( "LEDGER" )
+    discard db.Write( "ACCOUNTS", "1", "1000" ) : discard db.Write( "ACCOUNTS", "2", "0" )
+    EqN( db.CallExtension( "ACCOUNTS.TRANSFER", Joined( "1", "2", "250" ) & FM & "rent", reply ), mvmini.MV_OK, "CallExtension" )
+    Eq( reply, "1", "CallExtension's result" )
+    discard db.ReadV( "ACCOUNTS", "2", 1, reply )
+    Eq( reply, "250", "the money moved" )
+    EqN( db.CallExtension( "ACCOUNTS.TRANSFER", Joined( "1", "2", "5000" ) & FM & "too much", reply ), mvmini.MV_USER + 1, "the script's own status" )
+    Check( Has( db.LastError( ), "750" ), "and its message: " & db.LastError( ) )
+    EqN( db.CallExtension( "ACCOUNTS.TRANSFER", Joined( "1", "9", "5" ) & FM, reply ), mvmini.MV_NOT_FOUND, "an unknown account" )
+    EqN( db.Lock( "ACCOUNTS", "1" ), mvmini.MV_OK, "the script left no lock behind" )
+    db.Close( )
+end sub
+
+'' ---------------------------------------------------------------- the programs
+
+'' runs bin/NAME with args (TAB between), stdin, $MVMINI_WHERE and $MVMINI_TOKEN set; its stdout
+function RunProg( byref nm as const string, byref args as const string, byref where as const string, _
+                  byref stdinText as const string = "", byval wantCode as long = 0 ) as string
+    dim as process.Command c = process.Command( here & "/" & nm )
+    if( len( args ) > 0 ) then
+        for k as long = 1 to mvmini.DCount( args, chr( 9 ) )
+            c.Arg( mvmini.Part( args, chr( 9 ), k ) )
+        next
+    end if
+    c.Env( "MVMINI_WHERE", where ).Env( "MVMINI_TOKEN", TOKEN ).Cwd( tmp )
+    dim as Array( of ubyte ) stdinBytes
+    for k as long = 1 to len( stdinText )
+        stdinBytes.Push( asc( stdinText, k ) )
+    next
+    dim as process.ProcResultOutput r = process.Capture( c, stdinBytes )
+    if( r.IsOk( ) = FALSE ) then
+        Check( FALSE, nm & ": " & r.Failure( ).Message( ) )
+        return ""
+    end if
+    dim as string o = r.Value( ).StdoutText( ), e = r.Value( ).StderrText( )
+    Check( r.Value( ).Status.Code( ) = wantCode, nm & " " & args & ": exit " & r.Value( ).Status.Code( ) & ", want " & wantCode & ": " & o & e )
+    return o
+end function
+
+sub TestPrograms( byref where as const string )
+    dim as string o
+    Check( Has( RunProg( "hello", "", where ), "Japanese: こんにちは" ), "hello" )
+    Check( Has( RunProg( "marks", "", where ), "Ada^London]Paris]Rome" ), "marks" )
+    Check( Has( RunProg( "dates", "", where ), "OConv( ""0""             , ""D""     ) = 31 DEC 1967" ), "dates" )
+    Check( Has( RunProg( "example_client", "", where ), "widgets in stock: 1" ), "example_client" )
+    Check( Has( RunProg( "example_client", where, "" ), "widgets in stock: 2" ), "example_client WHERE" )
+    o = RunProg( "contacts", "", where )
+    Check( Has( o, "born: 12/10/1815" ) andalso Has( o, "555-0102 belongs to: 1" ), "contacts: " & o )
+    o = RunProg( "dump", where & chr( 9 ) & "CONTACTS", where )
+    Check( Has( o, "  2 CITY         ZüRICH" ) andalso Has( o, "1 record in CONTACTS" ), "dump: " & o )
+    RunProg( "dump", "", where, "", 2 )
+    RunProg( "dump", where & chr( 9 ) & "NOFILE", where, "", 1 )
+
+    '' counters run at once lose nothing
+    dim as process.Child ptr kids( 0 to 2 )
+    for k as long = 0 to 2
+        dim as process.Command c = process.Command( here & "/counter" )
+        c.Arg( "100" ).Env( "MVMINI_WHERE", where ).Env( "MVMINI_TOKEN", TOKEN ).StdoutTo( process.STDIO_NULL )
+        kids( k ) = new process.Child
+        Check( kids( k )->Spawn( c ).IsOk( ), "start counter " & k )
+    next
+    for k as long = 0 to 2
+        dim as process.ProcResultStatus st = kids( k )->Wait( )
+        Check( st.IsOk( ) andalso st.Value( ).Success( ), "counter " & k & " ran" )
+        delete kids( k )
+    next
+    Check( Has( RunProg( "counter", "1", where ), "the counter is now 301" ), "three counters at once lost nothing" )
+
+    o = RunProg( "library", where, where, "addbook Dune | Frank Herbert | 1965 | 1 | 1" & chr( 10 ) & _
+                 "addmember Ada | ada@example.org" & chr( 10 ) & "lend 1 1" & chr( 10 ) & "lend 1 1" & chr( 10 ) & _
+                 "show 1" & chr( 10 ) & "return 1 1" & chr( 10 ) & "author frank herbert" & chr( 10 ) & _
+                 "lend 9 1" & chr( 10 ) & "quit" & chr( 10 ) )
+    dim as string wants( 0 to 7 ) = { "book 1 added", "member 1 added", "book 1 lent to member 1", "every copy of book 1 is out", _
+                                      "lent to Ada (1)", "book 1 returned", "Dune", "! book 9: no record 9 in BOOKS" }
+    for k as long = 0 to 7
+        Check( Has( o, wants( k ) ), "library: " & wants( k ) )
+    next
+    RunProg( "library", "", where, "", 2 )
+
+    dim as string csv = tmp & "/in.csv"
+    discard fs.WriteAllText( csv, "id,Name,Born" & chr( 13, 10 ) & "C1,""Lovelace, Ada"",12/10/1815" & chr( 13, 10 ) & "C2,Zoë,bad" & chr( 13, 10 ) )
+    Check( Has( RunProg( "mvcsv", "import" & chr( 9 ) & where & chr( 9 ) & "PEOPLE" & chr( 9 ) & csv, where ), "2 records written to PEOPLE" ), "mvcsv import" )
+    RunProg( "mvdict", where & chr( 9 ) & "PEOPLE" & chr( 9 ) & "conv" & chr( 9 ) & "BORN" & chr( 9 ) & "D4/" & chr( 9 ) & "D4/", where )
+    Check( Has( RunProg( "mvdict", where & chr( 9 ) & "PEOPLE" & chr( 9 ) & "list", where ), "BORN                     2 D4/" ), "mvdict list" )
+    Check( Has( RunProg( "mvdict", where & chr( 9 ) & "PEOPLE" & chr( 9 ) & "check", where, "", 1 ), "C2: BORN value 1 'bad'" ), "mvdict check" )
+    o = RunProg( "mvcsv", "export" & chr( 9 ) & where & chr( 9 ) & "PEOPLE" & chr( 9 ) & "--json", where )
+    Check( Has( o, "{""id"":""C1"",""NAME"":""Lovelace, Ada"",""BORN"":""12/10/1815""}" ), "mvcsv export --json: " & o )
+    Check( Has( RunProg( "mvcsv", "export" & chr( 9 ) & where & chr( 9 ) & "PEOPLE", where ), """Lovelace, Ada""" ), "mvcsv export" )
+    RunProg( "mvdict", where & chr( 9 ) & "PEOPLE" & chr( 9 ) & "define" & chr( 9 ) & "bad!" & chr( 9 ) & "1", where, "", 1 )
+    RunProg( "mvdict", "", where, "", 2 )
+
+    '' mvbank, client side: 8 workers, every transfer accounted for
+    o = RunProg( "mvbank", "--connect" & chr( 9 ) & where & chr( 9 ) & "--seconds" & chr( 9 ) & "2" & chr( 9 ) & "--workers" & chr( 9 ) & "8", where )
+    Check( Has( o, "mvbank: CONSISTENT" ) andalso Has( o, "8 workers" ), "mvbank --connect, 8 workers: " & o )
+    '' and with a server of its own
+    dim as long p = FreePort( )
+    o = RunProg( "mvbank", "--folder" & chr( 9 ) & tmp & "/bank" & chr( 9 ) & "--port" & chr( 9 ) & p & chr( 9 ) & "--seconds" & chr( 9 ) & "1", where )
+    Check( Has( o, "mvbank: started " ) andalso Has( o, "mvbank: CONSISTENT" ), "mvbank with its own server: " & o )
+    Check( PortInUse( p ) = FALSE, "mvbank stopped its server" )
+    RunProg( "mvbank", "--workers" & chr( 9 ) & "0", where, "", 2 )
+    RunProg( "mvbank", "--frob", where, "", 2 )
+    Check( Has( RunProg( "bench", "3000" & chr( 9 ) & where, where ), "Compact" ), "bench" )     '' 3000: every key Find looks for exists
+end sub
+
+sub TestMvbankServerSide( )
+    dim as Array( of string ) extra
+    extra.Push( "--lua-dir" ) : extra.Push( repo & "/extensions/lua" )
+    extra.Push( "--lua-path" ) : extra.Push( repo & "/clients/lua" )
+    dim as Server ptr s = StartServer( "bankluasrv", extra )
+    if( s = 0 ) then
+        print "skipped: mvbank --server-side (no server with --lua-dir)"
+        exit sub
+    end if
+    dim as string o = RunProg( "mvbank", "--connect" & chr( 9 ) & s->where & chr( 9 ) & "--seconds" & chr( 9 ) & "1" & chr( 9 ) & _
+                               "--workers" & chr( 9 ) & "8" & chr( 9 ) & "--server-side", s->where )
+    Check( Has( o, "mvbank: CONSISTENT" ) andalso Has( o, "0 saw a transfer half done" ), "mvbank --server-side: " & o )
+end sub
+
+'' ---------------------------------------------------------------- main
+
+FM = mvmini.FM : VM = mvmini.VM : SVM = mvmini.SVM
+here = exepath( )
+repo = here & "/../../.."
+dim as zstring * 4097 rp
+if( c_realpath( repo, @rp ) <> 0 ) then repo = rp
+dim as fs.FsResultUStr td = fs.CreateTempDir( "mvmini-tiko-" )
+if( td.IsOk( ) = FALSE ) then
+    print "cannot make a temporary folder"
+    end 1
+end if
+tmp = td.Value( )
+if( fs.Exists( ServerExe( ) ) = FALSE ) then
+    print "no server at " & ServerExe( ) & ": run build.sh, or set $MVMINI_SERVER"
+    end 1
+end if
+
+TestNumbers( )
+TestDynamicArrays( )
+TestConversions( )
+TestCsvJson( )
+dim as Array( of string ) none
+dim as Server ptr main_ = StartServer( "db", none )
+Check( main_ <> 0, "start " & ServerExe( ) )
+if( main_ <> 0 ) then
+    TestRecords( main_->where )
+    TestMany( main_->where )
+    TestLocks( main_->where )
+    TestStamps( main_->where )
+    TestTransactions( main_->where )
+    TestIndexesAndDictionary( main_->where )
+    TestWatchAndOperations( main_->where )
+    TestConnections( main_->where )
+end if
+TestUnixSocket( )
+TestTls( )
+TestLua( "" )
+dim as Server ptr progs = StartServer( "progs", none )
+Check( progs <> 0, "start a server for the programs" )
+if( progs <> 0 ) then TestPrograms( progs->where )
+TestMvbankServerSide( )
+
+StopServers( )
+discard fs.RemoveDirAll( tmp )
+print "tiko client: " & passed & " passed, " & failed & " failed"
+end iif( failed = 0, 0, 1 )

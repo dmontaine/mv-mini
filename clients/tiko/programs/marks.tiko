@@ -1,0 +1,28 @@
+'' marks -- the dynamic-array functions, one line each, with the marks shown as ^ ] \
+'' (no server needed: these run in the program)
+''
+''     marks            -h or --help prints this usage
+#import "../mvmini"
+
+mvmini.CheckArgs( "marks", 0 )
+dim as string FM = mvmini.FM, VM = mvmini.VM, SVM = mvmini.SVM
+dim as string rec = "Ada" & FM & "London" & VM & "Paris" & FM & "555-1" & SVM & "home" & VM & "555-2" & SVM & "work"
+
+sub Show( byref label as const string, byref value as const string )
+    print left( label & space( 34 ), 34 ) & mvmini.ShowMarks( value )
+end sub
+
+Show( "the record", rec )
+Show( "extract(rec, 2)", mvmini.Extract( rec, 2 ) )
+Show( "extract(rec, 2, 2)", mvmini.Extract( rec, 2, 2 ) )
+Show( "extract(rec, 3, 2, 1)", mvmini.Extract( rec, 3, 2, 1 ) )
+Show( "replace(rec, 1, 0, 0, ""Grace"")", mvmini.Replace( rec, 1, 0, 0, "Grace" ) )
+Show( "replace(rec, 2, -1, 0, ""Rome"")", mvmini.Replace( rec, 2, -1, 0, "Rome" ) )
+Show( "replace(rec, 5, 0, 0, ""x"")", mvmini.Replace( rec, 5, 0, 0, "x" ) )
+Show( "insert(rec, 2, 1, 0, ""Oslo"")", mvmini.Insert( rec, 2, 1, 0, "Oslo" ) )
+Show( "remove(rec, 2, 1)", mvmini.Remove( rec, 2, 1 ) )
+Show( "remove(rec, 3, 1, 2)", mvmini.Remove( rec, 3, 1, 2 ) )
+print left( "dcount(field 2, VM)" & space( 34 ), 34 ) & mvmini.DCount( mvmini.Extract( rec, 2 ), VM )
+dim as long p
+if( mvmini.Locate( "Paris", rec, 2, 0, p ) ) then print left( "locate(""Paris"", rec, 2)" & space( 34 ), 34 ) & "value " & p
+if( mvmini.Locate( "Rome", rec, 2, 0, p ) = FALSE ) then print left( "locate(""Rome"", rec, 2)" & space( 34 ), 34 ) & "not there; would go at " & p

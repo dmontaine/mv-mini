@@ -1,0 +1,403 @@
+'' mvbank -- a multi-user load test that proves itself: many clients move money between
+'' accounts at once, and at the end no money has been made or lost.
+''
+''     mvbank [--connect WHERE] [--folder DIR] [--port N] [--accounts N] [--workers N]
+''            [--seconds N] [--server-side]
+''
+''   --connect   an mvmini-server to use: HOST:PORT, tls:HOST:PORT or unix:/PATH (token from
+''               $MVMINI_TOKEN, TLS roots from $MVMINI_TLS_CA)
+''   --folder    or: start mvmini-server on DIR (default ./mvbank-data), and stop it at the end.
+''               The server is $MVMINI_SERVER, else the one beside this program, else the
+''               repository's bin/mvmini-server, else the one on the PATH.
+''   --port      that server's port (default 7272)
+''   --server-side  each transfer is one call of the ACCOUNTS.TRANSFER extension: locks, checks
+''               and a transaction, all on the server.  The server must have it: custom-server,
+''               or mvmini-server --lua-dir extensions/lua.
+''   defaults    20 accounts, 8 workers, 5 seconds
+''
+'' Each worker is a thread with a connection (a session) of its own.  A transfer:
+''   1. picks two accounts at random and an amount
+''   2. locks both with ReadU, the lower id first: every worker takes locks in the same order,
+''      so two transfers can never wait on each other in a circle (no deadlock)
+''   3. if the source has enough, writes a ledger record (LEDGER, id from NextId) and both
+''      balances (Write releases each lock); otherwise unlocks both
+'' Meanwhile an auditor thread keeps summing the balances, all of them in one ReadMany.  It
+'' takes no locks, so it sees a transfer half done when the transfer is made of separate
+'' writes, and counts how often; with --server-side each transfer is one transaction, and
+'' it never does.
+'' At the end the balances are summed again: the total must be what it was at the start, and
+'' the ledger must hold exactly one record per transfer.  mvbank exits 1 when either fails.
+''
+'' FILES   ACCOUNTS  1 balance (cents)  2 number of transfers in  3 number out
+''         LEDGER    1 from  2 to  3 amount (cents)  4 worker
+#cmdline "-mt"
+#import "std/containers"
+#import "std/numeric"
+#import "std/process"
+#import "std/fs"
+#import "../mvmini"
+using containers
+
+const START_BALANCE as long = 100000              '' $1,000.00 each
+const INSUFFICIENT as long = mvmini.MV_USER + 1   '' ACCOUNTS.TRANSFER: the from account has too little
+const THREAD_STACK as long = 1024 * 1024          '' enough for TLS (see TLS AND THREADS in mvmini)
+
+extern "C"
+    declare function c_access alias "access" ( byval p as const zstring ptr, byval mode as long ) as long
+    declare function c_realpath alias "realpath" ( byval p as const zstring ptr, byval r as zstring ptr ) as zstring ptr
+end extern
+
+type Worker
+    as long n                                     '' worker number
+    as string where
+    as string token
+    as long accounts
+    as double until_
+    as ulong seed
+    as boolean serverSide
+    '' results
+    as long transfers, refused, timeouts, errors
+    as string problem
+end type
+
+dim shared as boolean auditStop
+
+function NextRandom( byref s as ulong ) as ulong
+    '' xorshift32: each worker has its own generator, so no shared state between threads
+    s = s xor ( s shl 13 )
+    s = s xor ( s shr 17 )
+    s = s xor ( s shl 5 )
+    return s
+end function
+
+function AccountId( byval i as long ) as string
+    return "A" & right( "000" & i, 3 )
+end function
+
+sub WorkerMain( byval p as any ptr )
+    dim as Worker ptr w = cptr( Worker ptr, p )
+    dim as mvmini.Database db
+    if( db.ConnectTo( w->where, w->token, environ( "MVMINI_TLS_CA" ) ) <> mvmini.MV_OK ) then
+        w->problem = "connect: " & db.LastError( )
+        exit sub
+    end if
+    dim as string FM = mvmini.FM
+    while( timer( ) < w->until_ )
+        dim as long a = NextRandom( w->seed ) mod w->accounts + 1
+        dim as long b = NextRandom( w->seed ) mod ( w->accounts - 1 ) + 1
+        if( b >= a ) then b += 1                  '' b is any account but a
+        dim as long amount = NextRandom( w->seed ) mod 5000 + 1
+        dim as string src = AccountId( a ), dst = AccountId( b )
+        if( w->serverSide ) then
+            dim as string reply
+            dim as long st = db.CallExtension( "ACCOUNTS.TRANSFER", src & FM & dst & FM & amount & FM & w->n, reply )
+            select case st
+            case mvmini.MV_OK     : w->transfers += 1
+            case INSUFFICIENT     : w->refused += 1
+            case mvmini.MV_LOCKED : w->timeouts += 1
+            case else             : w->errors += 1 : w->problem = db.LastError( )
+            end select
+            continue while
+        end if
+        dim as string first_ = iif( src < dst, src, dst ), second_ = iif( src < dst, dst, src )
+        dim as string r1, r2
+        dim as long st = db.ReadU( "ACCOUNTS", first_, r1, 2000 )
+        if( st = mvmini.MV_LOCKED ) then w->timeouts += 1 : continue while
+        if( st <> mvmini.MV_OK ) then w->errors += 1 : w->problem = db.LastError( ) : continue while
+        st = db.ReadU( "ACCOUNTS", second_, r2, 2000 )
+        if( st <> mvmini.MV_OK ) then
+            if( st = mvmini.MV_LOCKED ) then w->timeouts += 1 else w->errors += 1 : w->problem = db.LastError( )
+            discard db.Unlock( "ACCOUNTS", first_ )
+            continue while
+        end if
+        dim as string recSrc = iif( src = first_, r1, r2 ), recDst = iif( src = first_, r2, r1 )
+        dim as long balance = valint( mvmini.Extract( recSrc, 1 ) )
+        if( balance < amount ) then
+            w->refused += 1
+            discard db.Unlock( "ACCOUNTS", first_ )
+            discard db.Unlock( "ACCOUNTS", second_ )
+            continue while
+        end if
+        recSrc = mvmini.Replace( recSrc, 1, 0, 0, str( balance - amount ) )
+        recSrc = mvmini.Replace( recSrc, 3, 0, 0, str( valint( mvmini.Extract( recSrc, 3 ) ) + 1 ) )
+        recDst = mvmini.Replace( recDst, 1, 0, 0, str( valint( mvmini.Extract( recDst, 1 ) ) + amount ) )
+        recDst = mvmini.Replace( recDst, 2, 0, 0, str( valint( mvmini.Extract( recDst, 2 ) ) + 1 ) )
+        '' the ledger first: a transfer is in the ledger before it moves money
+        dim as string lid
+        if( ( db.NextId( "LEDGER", lid ) <> mvmini.MV_OK ) orelse _
+            ( db.Write( "LEDGER", lid, src & FM & dst & FM & amount & FM & w->n ) <> mvmini.MV_OK ) ) then
+            w->errors += 1 : w->problem = db.LastError( )
+            discard db.Unlock( "ACCOUNTS", first_ )
+            discard db.Unlock( "ACCOUNTS", second_ )
+            continue while
+        end if
+        if( ( db.Write( "ACCOUNTS", src, recSrc ) <> mvmini.MV_OK ) orelse ( db.Write( "ACCOUNTS", dst, recDst ) <> mvmini.MV_OK ) ) then
+            w->errors += 1 : w->problem = db.LastError( )
+            discard db.UnlockAll( )
+            continue while
+        end if
+        w->transfers += 1
+    wend
+    db.Close( )
+end sub
+
+type Auditor
+    as string where
+    as string token
+    as long accounts
+    as long passes, unbalanced
+end type
+
+sub AuditorMain( byval p as any ptr )
+    dim as Auditor ptr a = cptr( Auditor ptr, p )
+    dim as mvmini.Database db
+    if( db.ConnectTo( a->where, a->token, environ( "MVMINI_TLS_CA" ) ) <> mvmini.MV_OK ) then exit sub
+    '' every balance in one ReadMany: one command, so one moment -- it sees a transfer half
+    '' done only when the transfer itself is not one step (client-side transfers write the two
+    '' accounts one after the other; ACCOUNTS.TRANSFER commits both together)
+    dim as string ids = ""
+    for i as long = 1 to a->accounts
+        ids &= iif( i > 1, mvmini.FM, "" ) & AccountId( i )
+    next
+    dim as Array( of string ) recs
+    dim as string missing
+    while( auditStop = FALSE )
+        dim as longint total = 0
+        discard db.ReadMany( "ACCOUNTS", ids, recs, missing )
+        for i as long = 0 to recs.Count( ) - 1
+            total += valint( mvmini.Extract( recs[i], 1 ) )
+        next
+        a->passes += 1
+        if( total <> clngint( a->accounts ) * START_BALANCE ) then a->unbalanced += 1
+    wend
+    db.Close( )
+end sub
+
+function Money( byval cents as longint ) as string
+    dim as string s
+    discard mvmini.OConv( str( cents ), "MD2,", s )
+    return "$" & s
+end function
+
+'' ---------------------------------------------------------------- the server, when we start it
+
+dim shared as process.Child server
+dim shared as boolean serverStarted = FALSE
+
+function Runnable( byref p as const string ) as boolean
+    return ( len( p ) > 0 ) andalso ( c_access( p, 1 ) = 0 )        '' X_OK
+end function
+
+function FullPath( byref p as const string ) as string
+    dim as zstring * 4097 buf
+    if( c_realpath( p, @buf ) = 0 ) then return p
+    return buf
+end function
+
+function FindServer( ) as string
+    dim as string here = exepath( )
+    dim as string p = environ( "MVMINI_SERVER" )
+    if( Runnable( p ) ) then return FullPath( p )
+    p = here & "/mvmini-server"                                   '' installed side by side
+    if( Runnable( p ) ) then return FullPath( p )
+    p = here & "/../../../bin/mvmini-server"                      '' clients/tiko/bin -> the repository's bin
+    if( Runnable( p ) ) then return FullPath( p )
+    dim as string path_ = environ( "PATH" ) & ":"
+    while( len( path_ ) > 0 )
+        dim as long c = instr( path_, ":" )
+        dim as string d = left( path_, c - 1 )
+        path_ = mid( path_, c + 1 )
+        if( ( len( d ) > 0 ) andalso Runnable( d & "/mvmini-server" ) ) then return FullPath( d & "/mvmini-server" )
+    wend
+    return ""
+end function
+
+sub StopServer( )
+    if( serverStarted = FALSE ) then exit sub
+    serverStarted = FALSE
+    discard server.Terminate( )
+    dim as process.ProcResultMaybe r = server.WaitTimeout( 10000 )
+    if( ( r.IsOk( ) = FALSE ) orelse ( r.Value( ).HasValue( ) = FALSE ) ) then
+        discard server.Kill( )
+        discard server.Wait( )
+    end if
+end sub
+
+sub Die( byref msg as const string, byval code as long = 1 )
+    StopServer( )
+    dim as long f = freefile
+    open err for output as #f
+    print #f, msg
+    close #f
+    end code
+end sub
+
+function NewToken( ) as string
+    dim as ubyte b(0 to 23)
+    if( numeric.CryptoBytes( @b(0), 24 ) = FALSE ) then return ""
+    dim as string s
+    for i as long = 0 to 23
+        s &= lcase( hex( b(i), 2 ) )
+    next
+    return s
+end function
+
+const USAGE as string = "mvbank [--connect HOST:PORT] [--folder DIR] [--port N] [--accounts N] [--workers N] [--seconds N] [--server-side]"
+
+'' ---------------------------------------------------------------- main
+
+dim as string where = "", folder = "./mvbank-data"
+dim as long port = 7272, nAccounts = 20, workers = 8, seconds = 5
+dim as boolean serverSide = FALSE
+if( mvmini.HelpAsked( ) ) then mvmini.ShowHelp( USAGE )
+dim as long i = 1
+while( len( command( i ) ) > 0 )
+    dim as string o = command( i )
+    if( o = "--server-side" ) then
+        serverSide = TRUE
+    elseif( ( o = "--connect" ) orelse ( o = "--folder" ) orelse ( o = "--port" ) orelse ( o = "--accounts" ) orelse _
+            ( o = "--workers" ) orelse ( o = "--seconds" ) ) then
+        i += 1
+        if( len( command( i ) ) = 0 ) then mvmini.BadArgs( USAGE, o & " needs a value" )
+        select case o
+        case "--connect"  : where = command( i )
+        case "--folder"   : folder = command( i )
+        case "--port"     : port = mvmini.ArgInt( USAGE, o, command( i ), 0, 1000000000 )
+        case "--accounts" : nAccounts = mvmini.ArgInt( USAGE, o, command( i ), 0, 1000000000 )
+        case "--workers"  : workers = mvmini.ArgInt( USAGE, o, command( i ), 0, 1000000000 )
+        case else         : seconds = mvmini.ArgInt( USAGE, o, command( i ), 0, 1000000000 )
+        end select
+    elseif( left( o, 1 ) = "-" ) then
+        mvmini.BadArgs( USAGE, "unknown option " & o )
+    else
+        mvmini.BadArgs( USAGE, "unexpected argument " & o )
+    end if
+    i += 1
+wend
+if( ( nAccounts < 2 ) orelse ( nAccounts > 999 ) orelse ( workers < 1 ) orelse ( workers > 200 ) orelse ( seconds < 1 ) ) then
+    mvmini.BadArgs( USAGE, "2-999 accounts, 1-200 workers, at least 1 second" )
+end if
+
+dim as string token
+if( len( where ) = 0 ) then
+    dim as string exe = FindServer( )
+    if( len( exe ) = 0 ) then Die( "mvbank: no mvmini-server found (use --connect, or set $MVMINI_SERVER)" )
+    token = NewToken( )
+    if( len( token ) = 0 ) then Die( "mvbank: no random numbers for a token" )
+    if( fs.CreateDirAll( folder ).IsOk( ) = FALSE ) then Die( "mvbank: cannot make the folder " & folder )
+    dim as process.Command c = process.Command( exe )
+    c.Arg( folder ).Arg( "--port" ).Arg( str( port ) ).Arg( "--no-sync" ).Env( "MVMINI_TOKEN", token )
+    c.StdinFrom( process.STDIO_NULL ).StdoutTo( process.STDIO_NULL ).StderrTo( process.STDIO_NULL )
+    dim as process.ProcResultBool r = server.Spawn( c )
+    if( r.IsOk( ) = FALSE ) then Die( "mvbank: cannot start " & exe & ": " & r.Failure( ).Message( ) )
+    serverStarted = TRUE
+    where = "127.0.0.1:" & port
+    print "mvbank: started " & exe & " on " & folder & ", port " & port & " (writes not synced one by one)"
+else
+    token = environ( "MVMINI_TOKEN" )
+end if
+
+dim as mvmini.Database db
+dim as long st = mvmini.MV_NETWORK
+for tries as long = 1 to 50                       '' a server just started needs a moment
+    st = db.ConnectTo( where, token, environ( "MVMINI_TLS_CA" ) )
+    if( ( st <> mvmini.MV_NETWORK ) orelse ( serverStarted = FALSE ) ) then exit for
+    dim as process.ProcResultMaybe gone = server.TryWait( )
+    if( gone.IsOk( ) andalso gone.Value( ).HasValue( ) ) then
+        serverStarted = FALSE
+        exit for
+    end if
+    sleep 100, 1
+next
+if( st <> mvmini.MV_OK ) then Die( "mvbank: " & db.LastError( ) )
+if( serverSide ) then
+    dim as string names
+    dim as boolean found = FALSE
+    if( db.ListExtensions( names ) = mvmini.MV_OK ) then
+        for k as long = 1 to mvmini.DCount( names, mvmini.FM )
+            if( ucase( mvmini.Part( names, mvmini.FM, k ) ) = "ACCOUNTS.TRANSFER" ) then found = TRUE
+        next
+    end if
+    if( found = FALSE ) then
+        Die( "mvbank: --server-side needs ACCOUNTS.TRANSFER: custom-server, or mvmini-server --lua-dir extensions/lua" )
+    end if
+end if
+
+'' a fresh start: the accounts, each with the same balance, and an empty ledger
+dim as string files( 0 to 1 ) = { "ACCOUNTS", "LEDGER" }
+for k as long = 0 to 1
+    st = db.DeleteFile( files( k ) )
+    if( ( st <> mvmini.MV_OK ) andalso ( st <> mvmini.MV_NO_FILE ) ) then Die( "mvbank: " & db.LastError( ) )
+    if( db.CreateFile( files( k ) ) <> mvmini.MV_OK ) then Die( "mvbank: " & db.LastError( ) )
+next
+for a as long = 1 to nAccounts
+    if( db.Write( "ACCOUNTS", AccountId( a ), str( START_BALANCE ) & mvmini.FM & "0" & mvmini.FM & "0" ) <> mvmini.MV_OK ) then
+        Die( "mvbank: " & db.LastError( ) )
+    end if
+next
+print "mvbank: " & nAccounts & " accounts of " & Money( START_BALANCE ) & ", " & workers & " workers, " & seconds & " s" & _
+      iif( serverSide, ", transfers on the server (ACCOUNTS.TRANSFER)", "" )
+
+dim as Worker ptr ws = new Worker[workers]
+dim as any ptr threads( 0 to workers - 1 )
+dim as double t0 = timer( )
+for w as long = 0 to workers - 1
+    ws[w].n = w + 1
+    ws[w].where = where
+    ws[w].token = token
+    ws[w].accounts = nAccounts
+    ws[w].serverSide = serverSide
+    ws[w].until_ = t0 + seconds
+    dim as ulong seed
+    discard numeric.CryptoBytes( @seed, 4 )
+    ws[w].seed = seed or 1                        '' xorshift needs a seed that is not 0
+    threads( w ) = threadcreate( @WorkerMain, @ws[w], THREAD_STACK )
+next
+dim as Auditor aud
+aud.where = where : aud.token = token : aud.accounts = nAccounts
+auditStop = FALSE
+dim as any ptr audT = threadcreate( @AuditorMain, @aud, THREAD_STACK )
+for w as long = 0 to workers - 1
+    threadwait( threads( w ) )
+next
+dim as double elapsed = timer( ) - t0
+auditStop = TRUE
+threadwait( audT )
+
+'' the reckoning
+dim as long transfers = 0, refused = 0, timeouts = 0, errors = 0
+for w as long = 0 to workers - 1
+    transfers += ws[w].transfers : refused += ws[w].refused
+    timeouts += ws[w].timeouts : errors += ws[w].errors
+next
+for w as long = 0 to workers - 1
+    if( len( ws[w].problem ) > 0 ) then print "  worker " & ws[w].n & ": " & ws[w].problem
+next
+dim as longint total = 0
+dim as long ins = 0, outs = 0
+dim as string rec
+for a as long = 1 to nAccounts
+    if( db.Read( "ACCOUNTS", AccountId( a ), rec ) <> mvmini.MV_OK ) then rec = ""
+    total += valint( mvmini.Extract( rec, 1 ) )
+    ins += valint( mvmini.Extract( rec, 2 ) )
+    outs += valint( mvmini.Extract( rec, 3 ) )
+next
+dim as long ledger
+if( db.Count( "LEDGER", ledger ) <> mvmini.MV_OK ) then ledger = -1
+db.Close( )
+StopServer( )
+
+dim as longint expected = clngint( nAccounts ) * START_BALANCE
+print "  transfers      " & transfers & "  (" & int( transfers / elapsed ) & " a second, " & _
+      iif( serverSide, "each 1 round trip", "each 2 locks + 3 writes + 1 NextId" ) & ")"
+print "  refused        " & refused & "  (not enough money)"
+print "  lock timeouts  " & timeouts
+print "  errors         " & errors
+print "  auditor        " & aud.passes & " passes, " & aud.unbalanced & " saw a transfer half done"
+print "  total money    " & Money( total ) & "  (expected " & Money( expected ) & ")"
+print "  ledger         " & ledger & " records; transfers in " & ins & ", out " & outs
+dim as boolean ok_ = ( total = expected ) andalso ( ledger = transfers ) andalso ( ins = transfers ) andalso _
+                     ( outs = transfers ) andalso ( errors = 0 )
+print iif( ok_, "mvbank: CONSISTENT", "mvbank: INCONSISTENT" )
+delete[] ws
+end iif( ok_, 0, 1 )

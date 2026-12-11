@@ -1,0 +1,46 @@
+# systemd template unit: one mvmini-server per database, the instance name being the database's.
+#   systemctl start mvmini@library   serves /var/lib/mvmini/library with the settings of
+#                                    /etc/mvmini/library.conf (port, host, token file, options)
+# Each instance has its own folder, port and token; a folder's lock lets only one server open it,
+# so two instances never share a folder.  Setting up (once, then once per database; README.md):
+#   sudo useradd --system --home /var/lib/mvmini --shell /usr/sbin/nologin mvmini
+#   sudo install -d -o root -g mvmini -m 0750 /etc/mvmini
+#   sudo install -m 0755 mvmini-server /usr/local/bin/
+#   sudo cp mvmini@.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo install -m 0640 -g mvmini example.conf /etc/mvmini/library.conf     # then edit the port
+#   head -c 32 /dev/urandom | base64 | sudo tee /etc/mvmini/library.token >/dev/null
+#   sudo chown root:mvmini /etc/mvmini/library.token && sudo chmod 0640 /etc/mvmini/library.token
+#   sudo systemctl enable --now mvmini@library
+# The settings (all optional; the defaults are below, in Environment=):
+#   MVMINI_HOST        127.0.0.1, 0.0.0.0 for other machines (then give TLS in MVMINI_OPTIONS),
+#                      or unix:/run/mvmini/NAME/mvmini.sock (its folder is made for it)
+#   MVMINI_PORT        7171: give each instance its own
+#   MVMINI_TOKEN_FILE  /etc/mvmini/NAME.token
+#   MVMINI_OPTIONS     more options, e.g. --tls-cert /etc/mvmini/tls.crt --tls-key /etc/mvmini/tls.key
+#                      --admin-token-file F, --backup-dir /var/lib/mvmini/NAME-backups, --lua-dir D
+[Unit]
+Description=MV Mini database %i
+After=network.target
+ConditionPathExists=/etc/mvmini/%i.conf
+
+[Service]
+Type=simple
+User=mvmini
+Group=mvmini
+Environment=MVMINI_HOST=127.0.0.1 MVMINI_PORT=7171 MVMINI_TOKEN_FILE=/etc/mvmini/%i.token MVMINI_OPTIONS=
+EnvironmentFile=/etc/mvmini/%i.conf
+StateDirectory=mvmini/%i
+StateDirectoryMode=0750
+RuntimeDirectory=mvmini/%i
+ExecStart=/usr/local/bin/mvmini-server /var/lib/mvmini/%i --host ${MVMINI_HOST} --port ${MVMINI_PORT} --token-file ${MVMINI_TOKEN_FILE} $MVMINI_OPTIONS
+Restart=on-failure
+KillSignal=SIGTERM
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/mvmini
+
+[Install]
+WantedBy=multi-user.target

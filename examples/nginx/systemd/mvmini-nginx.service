@@ -1,0 +1,33 @@
+# mvmini-nginx.service -- an nginx of its own in front of one MV Mini database, started with it
+# and stopped with it.  Install (as root; see README.md):
+#   cp mvmini-nginx.service /etc/systemd/system/
+#   install -d /etc/mvmini-nginx && cp nginx.conf /etc/mvmini-nginx/
+#   systemctl daemon-reload && systemctl enable --now mvmini-nginx
+#
+# Requires= ties the two together: starting this starts mvmini@library, and stopping or
+# restarting mvmini@library stops or restarts this too.  After= makes nginx start only once
+# the server has been started (and stop before it), so the first request finds it.
+# Use Wants= in place of Requires= when nginx should stay up while the database is down
+# (it then answers 502 for the database) -- the right choice when one nginx serves several.
+
+[Unit]
+Description=nginx in front of the MV Mini database "library"
+Documentation=man:nginx(8)
+Requires=mvmini@library.service
+After=mvmini@library.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+PIDFile=/run/mvmini-nginx.pid
+ExecStartPre=/usr/sbin/nginx -t -q -c /etc/mvmini-nginx/nginx.conf
+ExecStart=/usr/sbin/nginx -c /etc/mvmini-nginx/nginx.conf
+ExecReload=/usr/sbin/nginx -c /etc/mvmini-nginx/nginx.conf -s reload
+ExecStop=-/usr/sbin/nginx -c /etc/mvmini-nginx/nginx.conf -s quit
+TimeoutStopSec=10
+KillMode=mixed
+LogsDirectory=mvmini-nginx
+StateDirectory=mvmini-nginx
+
+[Install]
+WantedBy=multi-user.target

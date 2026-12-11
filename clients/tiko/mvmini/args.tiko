@@ -1,0 +1,70 @@
+#module "mvmini"
+'' The command-line checks the example programs share (the Pascal and Python clients have the
+'' same functions: CheckArgs / ArgInt in MvArgs, check_args / arg_int in mvmini.py).
+''
+'' A program names its usage once, "hello [WHERE]": the first word is the program's name.  Then
+''
+''     mvmini.CheckArgs( "hello [WHERE]", 1 )        -h or --help: the usage on stdout, exit 0;
+''                                                   another word starting with "-": "hello: unknown
+''                                                   option X" and the usage on stderr, exit 2;
+''                                                   more than 1 argument: the same
+''     n = mvmini.ArgInt( usage, "N", s, 0, 1000000000 )
+''                                                   s not a whole number in range: "counter: N must
+''                                                   be a whole number, not s", exit 2
+''
+'' Programs with options of their own (mvbank, mvcsv, mvdict) use HelpAsked and BadArgs.
+
+'' -h or --help among the arguments
+public function HelpAsked( ) as boolean
+    dim as long i = 1
+    while( len( command( i ) ) > 0 )
+        if( ( command( i ) = "-h" ) orelse ( command( i ) = "--help" ) ) then return TRUE
+        i += 1
+    wend
+    return FALSE
+end function
+
+'' the usage on standard output, exit 0
+public sub ShowHelp( byref usage as const string )
+    print "usage: " & usage
+    end 0
+end sub
+
+'' "PROG: msg" (when msg is not empty) and the usage on standard error, exit 2
+public sub BadArgs( byref usage as const string, byref msg as const string = "" )
+    dim as long f = freefile
+    open err for output as #f
+    if( len( msg ) > 0 ) then
+        dim as long sp = instr( usage, " " )
+        print #f, iif( sp > 0, left( usage, sp - 1 ), usage ) & ": " & msg
+    end if
+    print #f, "usage: " & usage
+    close #f
+    end 2
+end sub
+
+'' help, unknown options and too many arguments (see the top)
+public sub CheckArgs( byref usage as const string, byval maxArgs as long )
+    if( HelpAsked( ) ) then ShowHelp( usage )
+    dim as long i = 1
+    while( len( command( i ) ) > 0 )
+        if( left( command( i ), 1 ) = "-" ) then BadArgs( usage, "unknown option " & command( i ) )
+        i += 1
+    wend
+    if( len( command( maxArgs + 1 ) ) > 0 ) then BadArgs( usage, "too many arguments" )
+end sub
+
+'' text as a whole number from lo to hi, else BadArgs; what names it in the message
+public function ArgInt( byref usage as const string, byref what as const string, byref text as const string, _
+                        byval lo as long, byval hi as long ) as long
+    dim as boolean ok_ = ( len( text ) > 0 ) andalso ( len( text ) <= 10 )
+    for k as long = 1 to len( text )
+        if( ( mid( text, k, 1 ) < "0" ) orelse ( mid( text, k, 1 ) > "9" ) ) then ok_ = FALSE
+    next
+    if( ok_ = FALSE ) then BadArgs( usage, what & " must be a whole number, not " & text )
+    dim as integer v = valint( text )
+    if( ( v < lo ) orelse ( v > hi ) ) then
+        BadArgs( usage, what & " must be a whole number from " & lo & " to " & hi & ", not " & text )
+    end if
+    return v
+end function

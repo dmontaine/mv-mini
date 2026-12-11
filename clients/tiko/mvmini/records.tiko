@@ -1,0 +1,270 @@
+#module "mvmini"
+#import "std/containers"
+using containers
+'' Client-side helpers: a Record type, select lists, and sorting and filtering lists of ids.
+'' All of this runs in your program -- nothing here is a query language in the server.
+
+'' ---------------------------------------------------------------- Record
+''
+''     dim r as mvmini.Record = mvmini.Record( rec )
+''     print r.F( 1 ), r.V( 2, 3 ), r.Values( 2 )
+''     r.Append( 2, "555-0199" )          '' a new value at the end of field 2
+''     r.SetV( 3, 1, "Zürich" )
+''     db.Write( "CUSTOMERS", id, r.Text )
+
+public type Record
+    as string Text                                      '' the dynamic array itself
+    declare constructor( )
+    declare constructor( byref rec as const string )
+    declare function F( byval fieldNum as long ) as string
+    declare function V( byval fieldNum as long, byval valueNum as long ) as string
+    declare function SV( byval fieldNum as long, byval valueNum as long, byval subNum as long ) as string
+    declare sub SetF( byval fieldNum as long, byref value as const string )
+    declare sub SetV( byval fieldNum as long, byval valueNum as long, byref value as const string )
+    declare sub SetSV( byval fieldNum as long, byval valueNum as long, byval subNum as long, byref value as const string )
+    declare sub Append( byval fieldNum as long, byref value as const string )
+    declare sub InsertV( byval fieldNum as long, byval valueNum as long, byref value as const string )
+    declare sub RemoveF( byval fieldNum as long )
+    declare sub RemoveV( byval fieldNum as long, byval valueNum as long )
+    declare function Fields( ) as long
+    declare function Values( byval fieldNum as long ) as long
+    declare function Subvalues( byval fieldNum as long, byval valueNum as long ) as long
+    declare function Find( byval fieldNum as long, byref value as const string ) as long
+end type
+
+constructor Record( )
+    this.Text = ""
+end constructor
+
+constructor Record( byref rec as const string )
+    this.Text = rec
+end constructor
+
+function Record.F( byval fieldNum as long ) as string
+    return Extract( this.Text, fieldNum )
+end function
+
+function Record.V( byval fieldNum as long, byval valueNum as long ) as string
+    return Extract( this.Text, fieldNum, valueNum )
+end function
+
+function Record.SV( byval fieldNum as long, byval valueNum as long, byval subNum as long ) as string
+    return Extract( this.Text, fieldNum, valueNum, subNum )
+end function
+
+sub Record.SetF( byval fieldNum as long, byref value as const string )
+    this.Text = Replace( this.Text, fieldNum, 0, 0, value )
+end sub
+
+sub Record.SetV( byval fieldNum as long, byval valueNum as long, byref value as const string )
+    this.Text = Replace( this.Text, fieldNum, valueNum, 0, value )
+end sub
+
+sub Record.SetSV( byval fieldNum as long, byval valueNum as long, byval subNum as long, byref value as const string )
+    this.Text = Replace( this.Text, fieldNum, valueNum, subNum, value )
+end sub
+
+'' A new value after the last one of the field (the field's first if it is empty).
+sub Record.Append( byval fieldNum as long, byref value as const string )
+    if( len( Extract( this.Text, fieldNum ) ) = 0 ) then
+        this.Text = Replace( this.Text, fieldNum, 0, 0, value )
+    else
+        this.Text = Replace( this.Text, fieldNum, -1, 0, value )
+    end if
+end sub
+
+sub Record.InsertV( byval fieldNum as long, byval valueNum as long, byref value as const string )
+    this.Text = Insert( this.Text, fieldNum, valueNum, 0, value )
+end sub
+
+sub Record.RemoveF( byval fieldNum as long )
+    this.Text = Remove( this.Text, fieldNum )
+end sub
+
+sub Record.RemoveV( byval fieldNum as long, byval valueNum as long )
+    this.Text = Remove( this.Text, fieldNum, valueNum )
+end sub
+
+function Record.Fields( ) as long
+    return DCount( this.Text, FM )
+end function
+
+function Record.Values( byval fieldNum as long ) as long
+    return DCount( Extract( this.Text, fieldNum ), VM )
+end function
+
+function Record.Subvalues( byval fieldNum as long, byval valueNum as long ) as long
+    return DCount( Extract( this.Text, fieldNum, valueNum ), SVM )
+end function
+
+'' The position of value among the values of the field, or 0.
+function Record.Find( byval fieldNum as long, byref value as const string ) as long
+    dim as long p
+    if( Locate( value, this.Text, fieldNum, 0, p ) ) then return p
+    return 0
+end function
+
+'' ---------------------------------------------------------------- SelectList
+''
+''     dim s as mvmini.SelectList
+''     s.SelectAll( db, "CUSTOMERS" )            '' or s.Load( ids ) with ids from Find ...
+''     dim id as string
+''     while( s.ReadNext( id ) )
+''         ...
+''     wend
+
+public type SelectList
+    declare constructor( )
+    declare sub Load( byref ids as const string )
+    declare function SelectAll( byref db as Database, byref file as const string ) as long
+    declare function ReadNext( byref id as string ) as boolean
+    declare sub Reset( )
+    declare function Count( ) as long
+    declare function ToList( ) as string
+private:
+    as Array( of string ) items
+    as long at
+end type
+
+constructor SelectList( )
+    this.at = 0
+end constructor
+
+sub SelectList.Load( byref ids as const string )
+    this.items.Clear( )
+    this.at = 0
+    if( len( ids ) = 0 ) then exit sub
+    dim as long n = DCount( ids, FM )
+    dim as long p = 1
+    for i as long = 1 to n
+        dim as long q = instr( p, ids, FM )
+        if( q = 0 ) then q = len( ids ) + 1
+        this.items.Push( mid( ids, p, q - p ) )
+        p = q + 1
+    next
+end sub
+
+function SelectList.SelectAll( byref db as Database, byref file as const string ) as long
+    dim as string ids
+    dim as long st = db.SelectAll( file, ids )
+    this.Load( iif( st = MV_OK, ids, "" ) )
+    return st
+end function
+
+'' The next id, or FALSE when the list is used up.
+function SelectList.ReadNext( byref id as string ) as boolean
+    if( this.at >= this.items.Count( ) ) then
+        id = ""
+        return FALSE
+    end if
+    id = this.items[this.at]
+    this.at += 1
+    return TRUE
+end function
+
+sub SelectList.Reset( )
+    this.at = 0
+end sub
+
+function SelectList.Count( ) as long
+    return this.items.Count( )
+end function
+
+function SelectList.ToList( ) as string
+    dim as string r = ""
+    for i as long = 0 to this.items.Count( ) - 1
+        r &= iif( i > 0, FM, "" ) & this.items[i]
+    next
+    return r
+end function
+
+'' ---------------------------------------------------------------- sorting and filtering ids
+
+'' A key that sorts as the number it holds: the double's bits, flipped so byte order is
+'' numeric order.  Anything not a number sorts after every number, as text.
+private function NumberKey( byref s as const string ) as string
+    dim as string t = trim( s )
+    dim as boolean isNum = ( len( t ) > 0 )
+    dim as long digits = 0
+    for i as long = 1 to len( t )
+        dim as string ch = mid( t, i, 1 )
+        if( instr( "0123456789", ch ) > 0 ) then
+            digits += 1
+        elseif( ( ( ch = "-" ) orelse ( ch = "+" ) ) andalso ( i = 1 ) ) then
+        elseif( ch = "." ) then
+        else
+            isNum = FALSE
+        end if
+    next
+    if( ( isNum = FALSE ) orelse ( digits = 0 ) ) then return "1" & s
+    dim as double d = val( t )
+    dim as ulongint bits = *cptr( ulongint ptr, @d )
+    if( ( bits and &h8000000000000000ull ) <> 0 ) then
+        bits = not bits
+    else
+        bits = bits xor &h8000000000000000ull
+    end if
+    return "0" & hex( bits, 16 )
+end function
+
+'' Sorts ids (FM between them) by the first value of a field of their records: as text
+'' (byte order), or as numbers.  Ties keep id order.  Records that are missing sort as "".
+public function SortIds( byref db as Database, byref file as const string, byref ids as string, _
+                         byval fieldNum as long, byval numeric as boolean = FALSE, byval descending as boolean = FALSE ) as long
+    if( len( ids ) = 0 ) then return MV_OK
+    dim as Array( of string ) recs
+    dim as string missing
+    dim as long st = db.ReadMany( file, ids, recs, missing )
+    if( ( st <> MV_OK ) andalso ( st <> MV_NOT_FOUND ) ) then return st
+    dim as Array( of string ) keyed
+    for i as long = 0 to recs.Count( ) - 1
+        dim as string v = Extract( recs[i], fieldNum, 1 )
+        dim as string k = iif( numeric, NumberKey( v ), v )
+        keyed.Push( k & chr( 0 ) & Part( ids, FM, i + 1 ) )
+    next
+    Sort( keyed )
+    dim as string r = ""
+    for i as long = 0 to keyed.Count( ) - 1
+        dim as long j = iif( descending, keyed.Count( ) - 1 - i, i )
+        dim as string id = mid( keyed[j], instrrev( keyed[j], chr( 0 ) ) + 1 )
+        r &= iif( i > 0, FM, "" ) & id
+    next
+    ids = r
+    return MV_OK
+end function
+
+'' A filter's test: TRUE keeps the record.  ctx is whatever the caller passed to FilterIds.
+public type MvFilter as function( byref id as const string, byref rec as const string, byval ctx as any ptr ) as boolean
+
+'' Keeps the ids whose records the test accepts, in their order.  Reads 500 records a round trip.
+public function FilterIds( byref db as Database, byref file as const string, byref ids as string, _
+                           byval keep as MvFilter, byval ctx as any ptr = 0 ) as long
+    dim as SelectList all_
+    all_.Load( ids )
+    dim as string r = "", id, chunk = ""
+    dim as long n = 0
+    dim as boolean more = TRUE
+    while( more )
+        more = all_.ReadNext( id )
+        if( more ) then
+            chunk &= iif( n > 0, FM, "" ) & id
+            n += 1
+        end if
+        if( ( n = 500 ) orelse ( ( more = FALSE ) andalso ( n > 0 ) ) ) then
+            dim as Array( of string ) recs
+            dim as string missing
+            dim as long st = db.ReadMany( file, chunk, recs, missing )
+            if( ( st <> MV_OK ) andalso ( st <> MV_NOT_FOUND ) ) then return st
+            for i as long = 0 to recs.Count( ) - 1
+                dim as string cid = Part( chunk, FM, i + 1 )
+                dim as long p
+                if( Locate( cid, missing, 0, 0, p ) ) then continue for
+                if( keep( cid, recs[i], ctx ) ) then r &= iif( len( r ) > 0, FM, "" ) & cid
+            next
+            chunk = ""
+            n = 0
+        end if
+    wend
+    ids = r
+    return MV_OK
+end function

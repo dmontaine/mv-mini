@@ -1,0 +1,383 @@
+'' library -- a small library catalog with loans, on MV Mini.
+''
+''     library WHERE           HOST:PORT, tls:HOST:PORT or unix:/PATH
+''                             (token from $MVMINI_TOKEN, TLS roots from $MVMINI_TLS_CA)
+''
+'' Run several copies (in tiko, Pascal or Python) against one mvmini-server: they share the
+'' catalog and respect each other's locks.
+''
+'' It reads commands, one per line, from the keyboard or from a script piped into it:
+''
+''     addbook TITLE | AUTHOR; AUTHOR ... | YEAR | ISBN | COPIES
+''     addmember NAME | EMAIL
+''     books                      members
+''     show BOOK-ID               member MEMBER-ID
+''     author NAME                isbn ISBN            (index lookups)
+''     lend BOOK-ID MEMBER-ID [DAYS]                   (default 14 days)
+''     return BOOK-ID MEMBER-ID
+''     overdue [MM/DD/YYYY]       (default today)
+''     help                       quit
+''
+'' WHAT IT SHOWS OF MV MINI
+''   * multivalued and associated fields: a book's authors; its loans as two associated
+''     fields, borrowers (6) and due dates (7), value n of one going with value n of the other
+''   * indexes on a multivalued field: any one author finds the book
+''   * a client-side normalised key: authors are also kept in upper case (field 8) and that
+''     field is indexed, so 'author ada lovelace' finds 'Ada Lovelace'
+''   * the dictionary and its conversions: due dates are stored as day numbers and shown with
+''     the field's D4/ conversion
+''   * locks: a loan or a return locks the book, then the member (always in that order, so two
+''     programs doing it at once can never deadlock), checks, writes both, and the writes
+''     release the locks.  Run two copies against one mvmini-server to see it hold.
+''
+'' FILES
+''   BOOKS    1 title  2 authors (mv)  3 year  4 ISBN  5 copies  6 borrowers (mv)
+''            7 due dates (mv, with 6)  8 authors in upper case (mv, indexed)
+''   MEMBERS  1 name  2 email  3 books on loan (mv)
+#import "../mvmini"
+
+extern "C"
+    declare function c_isatty alias "isatty"( byval fd as long ) as long
+end extern
+
+dim shared as mvmini.Database db
+dim shared as string FM, VM
+
+'' ---------------------------------------------------------------- helpers
+
+function Today( ) as long
+    dim as string d = date( ), n
+    discard mvmini.IConv( mid( d, 7, 4 ) & "-" & left( d, 2 ) & "-" & mid( d, 4, 2 ), "DISO", n )
+    return valint( n )
+end function
+
+function ShowDate( byval day_ as long ) as string
+    dim as string s
+    discard mvmini.OConv( str( day_ ), "D4/", s )
+    return s
+end function
+
+'' the text before the first space, and what follows it
+function Word( byref s as string ) as string
+    s = trim( s )
+    dim as long p = instr( s, " " )
+    dim as string w
+    if( p = 0 ) then
+        w = s : s = ""
+    else
+        w = left( s, p - 1 ) : s = trim( mid( s, p + 1 ) )
+    end if
+    return w
+end function
+
+sub Problem( byref what as const string )
+    print "  ! " & what & ": " & db.LastError( )
+end sub
+
+sub Setup( )
+    discard db.CreateFile( "BOOKS" )
+    discard db.CreateFile( "MEMBERS" )
+    dim as string ix
+    discard db.ListIndexes( "BOOKS", ix )
+    if( len( ix ) = 0 ) then
+        discard db.CreateIndex( "BOOKS", 4 )
+        discard db.CreateIndex( "BOOKS", 8 )
+        discard db.CreateIndex( "MEMBERS", 2 )
+        discard db.DefineField( "BOOKS", "TITLE", 1, "", "", "Title" )
+        discard db.DefineField( "BOOKS", "AUTHORS", 2, "", "", "Authors, one value each" )
+        discard db.DefineField( "BOOKS", "YEAR", 3 )
+        discard db.DefineField( "BOOKS", "ISBN", 4 )
+        discard db.DefineField( "BOOKS", "COPIES", 5 )
+        discard db.DefineField( "BOOKS", "BORROWERS", 6, "", "", "Member ids, associated with DUE" )
+        discard db.DefineField( "BOOKS", "DUE", 7, "D4/", "D4/", "Due dates, associated with BORROWERS" )
+        discard db.DefineField( "BOOKS", "AUTHOR.KEYS", 8, "", "", "Authors in upper case, for the index" )
+        discard db.DefineField( "MEMBERS", "NAME", 1 )
+        discard db.DefineField( "MEMBERS", "EMAIL", 2 )
+        discard db.DefineField( "MEMBERS", "LOANS", 3, "", "", "Book ids on loan" )
+    end if
+end sub
+
+function Available( byref book as const string ) as long
+    return valint( mvmini.Extract( book, 5 ) ) - mvmini.DCount( mvmini.Extract( book, 6 ), VM )
+end function
+
+sub PrintBookLine( byref id as const string, byref book as const string )
+    dim as string authors = mvmini.Extract( book, 2 )
+    dim as string shown
+    for v as long = 1 to mvmini.DCount( authors, VM )
+        shown &= iif( v > 1, ", ", "" ) & mvmini.Extract( authors, 1, v )
+    next
+    print "  " & mvmini.PadText( id, 4 ) & mvmini.PadText( mvmini.Extract( book, 1 ), 34 ) & " " & _
+          mvmini.PadText( shown, 28 ) & " " & mvmini.Extract( book, 3 ) & _
+          "  " & Available( book ) & "/" & mvmini.Extract( book, 5 ) & " in"
+end sub
+
+'' ---------------------------------------------------------------- commands
+
+sub AddBook( byref args as const string )
+    if( instr( args, "|" ) = 0 ) then print "  usage: addbook TITLE | AUTHOR; AUTHOR | YEAR | ISBN | COPIES" : exit sub
+    dim as string title = trim( mvmini.Part( args, "|", 1 ) )
+    dim as string authorList = trim( mvmini.Part( args, "|", 2 ) )
+    dim as string year = trim( mvmini.Part( args, "|", 3 ) )
+    dim as string isbn = trim( mvmini.Part( args, "|", 4 ) )
+    dim as long copies = valint( mvmini.Part( args, "|", 5 ) )
+    if( copies < 1 ) then copies = 1
+    if( len( title ) = 0 ) then print "  a book needs a title" : exit sub
+    dim as string ids
+    if( ( len( isbn ) > 0 ) andalso ( db.Find( "BOOKS", 4, isbn, ids ) = mvmini.MV_OK ) ) then
+        print "  ISBN " & isbn & " is book " & ids & " already"
+        exit sub
+    end if
+    dim as string authors, keys
+    for i as long = 1 to mvmini.DCount( authorList, ";" )
+        dim as string a = trim( mvmini.Part( authorList, ";", i ) )
+        if( len( a ) > 0 ) then
+            authors = mvmini.Replace( authors, 1, -1, 0, a )
+            keys = mvmini.Replace( keys, 1, -1, 0, ucase( a ) )
+        end if
+    next
+    dim as string id
+    if( db.NextId( "BOOKS", id ) <> mvmini.MV_OK ) then Problem( "next id" ) : exit sub
+    dim as string rec = title & FM & authors & FM & year & FM & isbn & FM & copies & FM & FM & FM & keys
+    if( db.Write( "BOOKS", id, rec ) <> mvmini.MV_OK ) then Problem( "write" ) : exit sub
+    print "  book " & id & " added"
+end sub
+
+sub AddMember( byref args as const string )
+    dim as string nm = trim( mvmini.Part( args, "|", 1 ) )
+    dim as string email = lcase( trim( mvmini.Part( args, "|", 2 ) ) )
+    if( ( len( nm ) = 0 ) orelse ( instr( email, "@" ) = 0 ) ) then print "  usage: addmember NAME | EMAIL" : exit sub
+    dim as string ids
+    if( db.Find( "MEMBERS", 2, email, ids ) = mvmini.MV_OK ) then
+        print "  " & email & " is member " & ids & " already"
+        exit sub
+    end if
+    dim as string id
+    if( db.NextId( "MEMBERS", id ) <> mvmini.MV_OK ) then Problem( "next id" ) : exit sub
+    if( db.Write( "MEMBERS", id, nm & FM & email ) <> mvmini.MV_OK ) then Problem( "write" ) : exit sub
+    print "  member " & id & " added"
+end sub
+
+sub ListBooks( byref ids as const string )
+    dim as string rec
+    for i as long = 1 to mvmini.DCount( ids, FM )
+        dim as string id = mvmini.Part( ids, FM, i )
+        if( db.Read( "BOOKS", id, rec ) = mvmini.MV_OK ) then PrintBookLine( id, rec )
+    next
+end sub
+
+sub Books( )
+    dim as string ids
+    discard db.SelectAll( "BOOKS", ids )
+    if( len( ids ) = 0 ) then print "  no books yet" : exit sub
+    ListBooks( ids )
+end sub
+
+sub Members( )
+    dim as string ids, rec
+    discard db.SelectAll( "MEMBERS", ids )
+    if( len( ids ) = 0 ) then print "  no members yet" : exit sub
+    for i as long = 1 to mvmini.DCount( ids, FM )
+        dim as string id = mvmini.Part( ids, FM, i )
+        if( db.Read( "MEMBERS", id, rec ) = mvmini.MV_OK ) then
+            print "  " & mvmini.PadText( id, 4 ) & mvmini.PadText( mvmini.Extract( rec, 1 ), 24 ) & " " & _
+                  mvmini.PadText( mvmini.Extract( rec, 2 ), 26 ) & " " & mvmini.DCount( mvmini.Extract( rec, 3 ), VM ) & " on loan"
+        end if
+    next
+end sub
+
+sub ShowBook( byref id as const string )
+    dim as string book, v
+    if( db.Read( "BOOKS", id, book ) <> mvmini.MV_OK ) then Problem( "book " & id ) : exit sub
+    PrintBookLine( id, book )
+    print "      ISBN " & mvmini.Extract( book, 4 )
+    dim as long n = mvmini.DCount( mvmini.Extract( book, 6 ), VM )
+    for i as long = 1 to n
+        dim as string mid_ = mvmini.Extract( book, 6, i ), member, due
+        discard db.ReadV( "MEMBERS", mid_, 1, member )
+        discard mvmini.OConv( mvmini.Extract( book, 7, i ), "D4/", due )      '' the DUE field's conversion
+        print "      lent to " & member & " (" & mid_ & "), due " & due
+    next
+end sub
+
+sub ShowMember( byref id as const string )
+    dim as string rec, title
+    if( db.Read( "MEMBERS", id, rec ) <> mvmini.MV_OK ) then Problem( "member " & id ) : exit sub
+    print "  " & mvmini.Extract( rec, 1 ) & " <" & mvmini.Extract( rec, 2 ) & ">"
+    dim as string loans = mvmini.Extract( rec, 3 )
+    for i as long = 1 to mvmini.DCount( loans, VM )
+        dim as string bid = mvmini.Extract( loans, 1, i )
+        discard db.ReadV( "BOOKS", bid, 1, title )
+        print "      has book " & bid & ": " & title
+    next
+end sub
+
+sub FindAuthor( byref nm as const string )
+    dim as string ids
+    if( db.Find( "BOOKS", 8, ucase( trim( nm ) ), ids ) <> mvmini.MV_OK ) then
+        print "  nothing by " & nm
+        exit sub
+    end if
+    ListBooks( ids )
+end sub
+
+sub FindIsbn( byref isbn as const string )
+    dim as string ids
+    if( db.Find( "BOOKS", 4, trim( isbn ), ids ) <> mvmini.MV_OK ) then
+        print "  no book has ISBN " & isbn
+        exit sub
+    end if
+    ListBooks( ids )
+end sub
+
+'' Locks the book, then the member.  On any failure both are unlocked again.
+function LockBoth( byref bid as const string, byref mid_ as const string, byref book as string, byref member as string ) as boolean
+    dim as long st = db.ReadU( "BOOKS", bid, book, 3000 )
+    if( st <> mvmini.MV_OK ) then
+        Problem( "book " & bid )                  '' before Unlock, which clears LastError
+        if( st = mvmini.MV_NOT_FOUND ) then discard db.Unlock( "BOOKS", bid )
+        return FALSE
+    end if
+    st = db.ReadU( "MEMBERS", mid_, member, 3000 )
+    if( st <> mvmini.MV_OK ) then
+        Problem( "member " & mid_ )
+        if( st = mvmini.MV_NOT_FOUND ) then discard db.Unlock( "MEMBERS", mid_ )
+        discard db.Unlock( "BOOKS", bid )
+        return FALSE
+    end if
+    return TRUE
+end function
+
+sub UnlockBoth( byref bid as const string, byref mid_ as const string )
+    discard db.Unlock( "MEMBERS", mid_ )
+    discard db.Unlock( "BOOKS", bid )
+end sub
+
+sub Lend( byref args as string )
+    dim as string bid = Word( args ), mid_ = Word( args )
+    dim as long days = iif( len( args ) > 0, valint( args ), 14 )
+    if( len( mid_ ) = 0 ) then print "  usage: lend BOOK-ID MEMBER-ID [DAYS]" : exit sub
+    dim as string book, member
+    if( LockBoth( bid, mid_, book, member ) = FALSE ) then exit sub
+    dim as long p
+    if( Available( book ) < 1 ) then
+        print "  every copy of book " & bid & " is out"
+        UnlockBoth( bid, mid_ ) : exit sub
+    end if
+    if( mvmini.Locate( bid, member, 3, 0, p ) ) then
+        print "  member " & mid_ & " has book " & bid & " already"
+        UnlockBoth( bid, mid_ ) : exit sub
+    end if
+    dim as long due = Today( ) + days
+    book = mvmini.Replace( book, 6, -1, 0, mid_ )            '' borrower and due date are appended
+    book = mvmini.Replace( book, 7, -1, 0, str( due ) )      '' together: value n goes with value n
+    member = mvmini.Replace( member, 3, -1, 0, bid )
+    if( db.Write( "BOOKS", bid, book ) <> mvmini.MV_OK ) then
+        Problem( "write book" ) : UnlockBoth( bid, mid_ ) : exit sub
+    end if
+    if( db.Write( "MEMBERS", mid_, member ) <> mvmini.MV_OK ) then Problem( "write member" ) : exit sub
+    print "  book " & bid & " lent to member " & mid_ & ", due " & ShowDate( due )
+end sub
+
+sub ReturnBook( byref args as string )
+    dim as string bid = Word( args ), mid_ = Word( args )
+    if( len( mid_ ) = 0 ) then print "  usage: return BOOK-ID MEMBER-ID" : exit sub
+    dim as string book, member
+    if( LockBoth( bid, mid_, book, member ) = FALSE ) then exit sub
+    dim as long p, q
+    if( mvmini.Locate( mid_, book, 6, 0, p ) = FALSE ) then
+        print "  member " & mid_ & " does not have book " & bid
+        UnlockBoth( bid, mid_ ) : exit sub
+    end if
+    dim as long due = valint( mvmini.Extract( book, 7, p ) )
+    book = mvmini.Remove( book, 6, p )                       '' the associated values go together
+    book = mvmini.Remove( book, 7, p )
+    if( mvmini.Locate( bid, member, 3, 0, q ) ) then member = mvmini.Remove( member, 3, q )
+    if( db.Write( "BOOKS", bid, book ) <> mvmini.MV_OK ) then
+        Problem( "write book" ) : UnlockBoth( bid, mid_ ) : exit sub
+    end if
+    if( db.Write( "MEMBERS", mid_, member ) <> mvmini.MV_OK ) then Problem( "write member" ) : exit sub
+    dim as long late = Today( ) - due
+    print "  book " & bid & " returned" & iif( late > 0, ", " & late & " day" & iif( late = 1, "", "s" ) & " late", "" )
+end sub
+
+sub Overdue( byref args as const string )
+    dim as long asOf = Today( )
+    if( len( trim( args ) ) > 0 ) then
+        dim as string d
+        if( mvmini.IConv( trim( args ), "D4/", d ) <> mvmini.MV_OK ) then print "  not a date: " & args : exit sub
+        asOf = valint( d )
+    end if
+    dim as string ids, book, who
+    dim as long found = 0
+    discard db.SelectAll( "BOOKS", ids )
+    for i as long = 1 to mvmini.DCount( ids, FM )
+        dim as string bid = mvmini.Part( ids, FM, i )
+        if( db.Read( "BOOKS", bid, book ) <> mvmini.MV_OK ) then continue for
+        for v as long = 1 to mvmini.DCount( mvmini.Extract( book, 6 ), VM )
+            dim as long due = valint( mvmini.Extract( book, 7, v ) )
+            if( due < asOf ) then
+                discard db.ReadV( "MEMBERS", mvmini.Extract( book, 6, v ), 1, who )
+                print "  " & mvmini.PadText( mvmini.Extract( book, 1 ), 34 ) & " " & mvmini.PadText( who, 20 ) & _
+                      " due " & ShowDate( due ) & ", " & ( asOf - due ) & " days late"
+                found += 1
+            end if
+        next
+    next
+    if( found = 0 ) then print "  nothing overdue on " & ShowDate( asOf )
+end sub
+
+sub Help( )
+    print "  addbook TITLE | AUTHOR; AUTHOR | YEAR | ISBN | COPIES     addmember NAME | EMAIL"
+    print "  books    members    show BOOK-ID    member MEMBER-ID    author NAME    isbn ISBN"
+    print "  lend BOOK-ID MEMBER-ID [DAYS]    return BOOK-ID MEMBER-ID    overdue [MM/DD/YYYY]    quit"
+end sub
+
+'' ---------------------------------------------------------------- main
+
+FM = mvmini.FM
+VM = mvmini.VM
+const USAGE as string = "library HOST:PORT | tls:HOST:PORT | unix:/PATH"
+mvmini.CheckArgs( USAGE, 1 )
+if( len( command( 1 ) ) = 0 ) then mvmini.BadArgs( USAGE )
+if( db.ConnectEnv( command( 1 ) ) <> mvmini.MV_OK ) then
+    dim as long f = freefile
+    open err for output as #f
+    print #f, "library: " & db.LastError( )
+    close #f
+    end 1
+end if
+Setup( )
+
+dim as boolean piped = ( c_isatty( 0 ) = 0 )
+dim as long cmdIn = freefile
+open cons for input as #cmdIn
+print "MV Mini library -- 'help' for the commands"
+do
+    print "library> ";
+    if( eof( cmdIn ) ) then print : exit do
+    dim as string ln
+    line input #cmdIn, ln
+    if( piped ) then print ln                  '' echo a script's lines, so its output reads like a session
+    dim as string rest = ln
+    dim as string cmd = lcase( Word( rest ) )
+    select case cmd
+    case ""
+    case "addbook"   : AddBook( rest )
+    case "addmember" : AddMember( rest )
+    case "books"     : Books( )
+    case "members"   : Members( )
+    case "show"      : ShowBook( Word( rest ) )
+    case "member"    : ShowMember( Word( rest ) )
+    case "author"    : FindAuthor( rest )
+    case "isbn"      : FindIsbn( rest )
+    case "lend"      : Lend( rest )
+    case "return"    : ReturnBook( rest )
+    case "overdue"   : Overdue( rest )
+    case "help", "?" : Help( )
+    case "quit", "exit" : exit do
+    case else        : print "  unknown command '" & cmd & "' -- try help"
+    end select
+loop
+close #cmdIn
+db.Close( )

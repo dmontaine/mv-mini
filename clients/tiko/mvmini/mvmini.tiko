@@ -1,0 +1,133 @@
+#module "mvmini"
+'' mvmini -- the tiko client of MV Mini, a very small multivalue database.
+''
+''     #import "mvmini"                       (a [dependencies] path in tiko.toml, or -i)
+''     #import "vendor/mvmini"                (after install-into-tiko.sh)
+''
+'' MV Mini is served by mvmini-server (a Free Pascal program, like PostgreSQL or MySQL): it owns
+'' the database folder and serves any number of client programs.  This module is the client: a
+'' Database is one connection, one session, and every call goes over the network.
+''
+''     db.Connect( "127.0.0.1", 7171, "secret-token" )       TCP (a token is always needed)
+''     db.ConnectTo( "tls:dbhost:7171", token, "ca.crt" )    TCP with TLS
+''     db.ConnectTo( "unix:/run/mvmini/mvmini.sock" )        a Unix socket: the kernel says who
+''     db.ConnectEnv( )                                      as the tools: $MVMINI_WHERE, $MVMINI_TOKEN
+''
+'' A RECORD is a dynamic array: UTF-8 text with single-byte marks between its parts,
+''
+''     FM  field mark      &h1D        VM  value mark       &h1E
+''     SVM subvalue mark   &h1F        TM  text mark        &h1A
+''
+'' (the same marks as WebMV / TFMD: they are ASCII control bytes, so they can never be
+'' confused with a byte of a UTF-8 character).  Records and ids are tiko STRINGs holding
+'' UTF-8 bytes; a ustring assigned to a string becomes UTF-8.  Invalid UTF-8 is refused.
+''
+''     dim db as mvmini.Database
+''     if db.ConnectEnv( ) <> mvmini.MV_OK then print db.LastError( ) : end 1
+''     db.CreateFile( "CUSTOMERS" )
+''     dim rec as string = "Ada Lovelace" & mvmini.FM & "London" & mvmini.FM & _
+''                         "555-1234" & mvmini.VM & "555-9876"
+''     db.Write( "CUSTOMERS", "C001", rec )
+''     db.CreateIndex( "CUSTOMERS", 3 )                   '' every phone number indexed
+''     dim ids as string
+''     db.Find( "CUSTOMERS", 3, "555-9876", ids )        '' ids = "C001"
+''     if db.ReadU( "CUSTOMERS", "C001", rec ) = mvmini.MV_OK then    '' read + lock
+''         rec = mvmini.Replace( rec, 2, 0, 0, "Paris" )
+''         db.Write( "CUSTOMERS", "C001", rec )           '' Write releases the lock
+''     end if
+''     db.Close( )
+''
+'' Every operation returns an MvStatus (MV_OK = 0); LastError( ) explains the last failure.
+'' Field, value and subvalue numbers start at 1; 0 means "the whole level above".
+''
+'' The dynamic-array functions, the conversions (OConv, IConv), CSV and JSON run in the program
+'' itself, with no server.
+
+public const IM  as string = chr( 28 )      '' item mark (separates records in a list)
+public const FM  as string = chr( 29 )      '' field mark (attribute mark)
+public const VM  as string = chr( 30 )      '' value mark
+public const SVM as string = chr( 31 )      '' subvalue mark
+public const TM  as string = chr( 26 )      '' text mark
+
+public enum MvStatus
+    MV_OK = 0
+    MV_NOT_FOUND        '' no such record / dictionary entry / index entry
+    MV_LOCKED           '' another session holds the record's lock
+    MV_NOT_LOCKED       '' Unlock of a lock this session does not hold
+    MV_NO_FILE          '' no such file
+    MV_FILE_EXISTS      '' CreateFile of a file that exists
+    MV_BAD_NAME         '' a file name or record id that is not allowed
+    MV_BAD_UTF8         '' the record or id is not valid UTF-8
+    MV_NO_INDEX         '' Find on a field with no index
+    MV_INDEX_EXISTS     '' CreateIndex of an index that exists
+    MV_NOT_OPEN         '' the Database is not open or connected
+    MV_ALREADY_OPEN     '' Open / Connect on a Database that is open
+    MV_IN_USE           '' the database folder is owned by another program
+    MV_IO               '' the operating system refused a read or a write
+    MV_CORRUPT          '' a data file is damaged beyond its own repair
+    MV_PROTOCOL         '' the service sent something unexpected
+    MV_NETWORK          '' the connection to the service failed
+    MV_DENIED           '' the service refused the token
+    MV_BAD_ARGUMENT     '' a number out of range, an empty name ...
+    MV_BAD_CONVERSION   '' a conversion code MV Mini does not know, or data it cannot convert
+    MV_NO_EXTENSION     '' Call of an extension command nobody registered
+    MV_EXTENSION_FAILED '' an extension handler failed without saying how
+    MV_CHANGED          '' WriteIf: the record's contents changed since ReadStamp
+    MV_TOO_LARGE        '' the record is larger than the file's limit (SetLimits)
+    MV_FULL             '' the file holds as many records as its limit allows (SetLimits)
+    MV_NO_TRANSACTION   '' Commit or Rollback with no transaction begun
+    MV_IN_TRANSACTION   '' BeginTransaction inside a transaction, or a call a transaction does not allow
+    MV_REFUSED          '' a before-write hook refused the write
+    MV_VERSION          '' the other side, or the database folder, is from an MV Mini this one cannot work with
+end enum
+
+'' SetFileSync modes
+public const MV_SYNC_DEFAULT as long = 0     '' as the database was opened (the default)
+public const MV_SYNC_ON      as long = 1     '' every write of this file is flushed to disk
+public const MV_SYNC_OFF     as long = 2     '' never flushed one by one: fast, for scratch files
+
+'' Statuses from MV_USER up are an extension's own, with meanings it documents.
+public const MV_USER as long = 1000
+
+public function StatusText( byval s as long ) as string
+    select case s
+    case MV_OK             : return "ok"
+    case MV_NOT_FOUND      : return "not found"
+    case MV_LOCKED         : return "locked by another session"
+    case MV_NOT_LOCKED     : return "not locked by this session"
+    case MV_NO_FILE        : return "no such file"
+    case MV_FILE_EXISTS    : return "file already exists"
+    case MV_BAD_NAME       : return "name not allowed"
+    case MV_BAD_UTF8       : return "not valid UTF-8"
+    case MV_NO_INDEX       : return "no index on that field"
+    case MV_INDEX_EXISTS   : return "index already exists"
+    case MV_NOT_OPEN       : return "database not open"
+    case MV_ALREADY_OPEN   : return "database already open"
+    case MV_IN_USE         : return "database in use by another program"
+    case MV_IO             : return "input/output error"
+    case MV_CORRUPT        : return "data file damaged"
+    case MV_PROTOCOL       : return "protocol error"
+    case MV_NETWORK        : return "network error"
+    case MV_DENIED         : return "access denied"
+    case MV_BAD_ARGUMENT   : return "bad argument"
+    case MV_BAD_CONVERSION : return "bad conversion"
+    case MV_NO_EXTENSION   : return "no such extension command"
+    case MV_EXTENSION_FAILED : return "extension command failed"
+    case MV_CHANGED        : return "record changed since it was read"
+    case MV_TOO_LARGE      : return "too large"
+    case MV_FULL           : return "file full"
+    case MV_NO_TRANSACTION : return "no transaction"
+    case MV_VERSION        : return "version mismatch"
+    case MV_IN_TRANSACTION : return "in a transaction"
+    case MV_REFUSED        : return "refused by a hook"
+    end select
+    if( s >= MV_USER ) then return "extension status " & s
+    return "unknown status " & s
+end function
+
+'' The MV Mini release this client belongs to (MVMINI_VERSION in mvmini/mvmini.pas), and the
+'' wire protocol it speaks: PROTOCOL in its HELLO, and it works with a server that speaks
+'' MIN_PROTOCOL or later.  0.2.0 servers answered with no number: they count as protocol 1.
+public const VERSION as string = "0.2.0"
+public const PROTOCOL as long = 2
+public const MIN_PROTOCOL as long = 1

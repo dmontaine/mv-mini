@@ -1,0 +1,39 @@
+'' hello -- the smallest MV Mini program: connect, write records, read them back.
+''
+''     hello [WHERE]        default $MVMINI_WHERE or 127.0.0.1:7171; token from $MVMINI_TOKEN
+''
+'' WHERE is HOST:PORT, tls:HOST:PORT (extra trusted roots from $MVMINI_TLS_CA) or unix:/PATH.
+'' (The tiko hello of MV Mini 0.2 opened a folder itself; MV Mini is now always reached through
+'' mvmini-server.)
+#import "../mvmini"
+
+mvmini.CheckArgs( "hello [WHERE]", 1 )
+dim as mvmini.Database db
+if( db.ConnectEnv( command( 1 ) ) <> mvmini.MV_OK ) then
+    dim as long f = freefile
+    open err for output as #f
+    print #f, "cannot connect: " & db.LastError( )
+    close #f
+    end 1
+end if
+discard db.CreateFile( "GREETINGS" )        '' MV_FILE_EXISTS after the first run: fine
+
+'' a record: field 1 a language, field 2 its greetings (multivalued)
+dim as string rec = "French" & mvmini.FM & "Bonjour" & mvmini.VM & "Salut" & mvmini.VM & "Coucou"
+discard db.Write( "GREETINGS", "fr", rec )
+discard db.Write( "GREETINGS", "ja", "Japanese" & mvmini.FM & "こんにちは" )
+discard db.Write( "GREETINGS", "de", "German" & mvmini.FM & "Grüß Gott" & mvmini.VM & "Hallo" )
+
+dim as string ids
+discard db.SelectAll( "GREETINGS", ids )
+for i as long = 1 to mvmini.DCount( ids, mvmini.FM )
+    dim as string id = mvmini.Part( ids, mvmini.FM, i )
+    if( db.Read( "GREETINGS", id, rec ) <> mvmini.MV_OK ) then continue for
+    dim as string greetings = mvmini.Extract( rec, 2 )
+    print mvmini.Extract( rec, 1 ) & ": ";
+    for v as long = 1 to mvmini.DCount( greetings, mvmini.VM )
+        print iif( v > 1, ", ", "" ) & mvmini.Extract( rec, 2, v );
+    next
+    print
+next
+db.Close( )

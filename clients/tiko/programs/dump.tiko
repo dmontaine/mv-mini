@@ -1,0 +1,63 @@
+'' dump -- prints every record of a file, field by field, marks shown as ] and \.
+''
+''     dump WHERE FILE       WHERE: HOST:PORT, tls:HOST:PORT or unix:/PATH
+''                           (token from $MVMINI_TOKEN, TLS roots from $MVMINI_TLS_CA)
+''
+'' With a dictionary, each field is labelled with its name and shown through its output
+'' conversion.
+#import "std/containers"
+#import "../mvmini"
+using containers
+
+dim shared as mvmini.Database db
+
+sub Fail( )
+    dim as long f = freefile
+    open err for output as #f
+    print #f, db.LastError( )
+    close #f
+    end 1
+end sub
+
+mvmini.CheckArgs( "dump WHERE FILE", 2 )
+if( len( command( 2 ) ) = 0 ) then mvmini.BadArgs( "dump WHERE FILE" )
+dim as string file = command( 2 ), FM = mvmini.FM
+if( db.ConnectEnv( command( 1 ) ) <> mvmini.MV_OK ) then Fail( )
+
+'' field number -> its name and output conversion (the last name given wins)
+dim as string names, fields, oconvs, iconvs, descs, labels, convs
+if( db.GetDictionary( file, names, fields, oconvs, iconvs, descs ) <> mvmini.MV_OK ) then Fail( )
+for k as long = 1 to mvmini.DCount( names, FM )
+    dim as long f = valint( mvmini.Part( fields, FM, k ) )
+    if( f < 1 ) then continue for
+    labels = mvmini.Replace( labels, f, 0, 0, mvmini.Part( names, FM, k ) )
+    convs = mvmini.Replace( convs, f, 0, 0, mvmini.Part( oconvs, FM, k ) )
+next
+
+dim as string ids
+if( db.SelectAll( file, ids ) <> mvmini.MV_OK ) then Fail( )
+dim as long total = mvmini.DCount( ids, FM )
+dim as Array( of string ) recs
+for page as long = 0 to total - 1 step 100              '' a hundred records a round trip
+    dim as string chunk = "", missing
+    for i as long = page + 1 to page + 100
+        if( i > total ) then exit for
+        chunk &= iif( len( chunk ) > 0, FM, "" ) & mvmini.Part( ids, FM, i )
+    next
+    dim as long st = db.ReadMany( file, chunk, recs, missing )
+    if( ( st <> mvmini.MV_OK ) andalso ( st <> mvmini.MV_NOT_FOUND ) ) then Fail( )
+    for i as long = 0 to recs.Count( ) - 1
+        dim as string id = mvmini.Part( chunk, FM, i + 1 )
+        dim as long p
+        if( mvmini.Locate( id, missing, 0, 0, p ) ) then continue for
+        print "--- " & id
+        dim as string rec = recs[i]
+        for f as long = 1 to mvmini.DCount( rec, FM )
+            dim as string v = mvmini.Extract( rec, f ), shown
+            if( mvmini.OConv( v, mvmini.Extract( convs, f ), shown ) <> mvmini.MV_OK ) then shown = v
+            print right( "   " & f, 3 ) & " " & mvmini.PadText( mvmini.Extract( labels, f ), 12 ) & " " & mvmini.ShowMarks( shown )
+        next
+    next
+next
+print total & " record" & iif( total = 1, "", "s" ) & " in " & file
+db.Close( )

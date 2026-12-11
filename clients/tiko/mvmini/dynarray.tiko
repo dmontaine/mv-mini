@@ -1,0 +1,404 @@
+#module "mvmini"
+'' Dynamic arrays: the classic multivalue functions on a record held in a string.
+''
+''     Extract( rec, f, v, s )            the field, value or subvalue
+''     Replace( rec, f, v, s, text )      a copy with that part replaced (missing parts are added)
+''     Insert ( rec, f, v, s, text )      a copy with text inserted before that part
+''     Remove ( rec, f, v, s )            a copy with that part and its mark taken out (DELETE)
+''     DCount ( text, mark )              how many parts ("" has none)
+''     Locate ( needle, rec, f, v, pos )  where a value is: in the fields (f = 0), in the
+''                                        values of field f (v = 0), or in the subvalues of f, v
+''
+'' f, v and s count from 1.  v = 0 means the whole field, s = 0 the whole value.  In Replace
+'' and Insert, -1 at the deepest level given means "append a new one at the end".
+'' Everything works on bytes: the marks are single bytes that never occur inside UTF-8.
+
+'' Finds part n (from 1) of s split on the one-byte mark d.  TRUE: st (from 1) and ln are its
+'' place and length.  FALSE: s has fewer parts, and cnt says how many it has.
+function FindPart( byref s as const string, byref d as const string, byval n as long, _
+                           byref st as long, byref ln as long, byref cnt as long ) as boolean
+    dim as long p = 1
+    dim as long i = 1
+    do
+        dim as long q = instr( p, s, d )
+        if( i = n ) then
+            st = p
+            if( q = 0 ) then
+                ln = len( s ) - p + 1
+            else
+                ln = q - p
+            end if
+            return TRUE
+        end if
+        if( q = 0 ) then
+            cnt = i
+            return FALSE
+        end if
+        p = q + 1
+        i += 1
+    loop
+    return FALSE
+end function
+
+'' Part n of s split on mark d; "" when there is no such part.
+public function Part( byref s as const string, byref d as const string, byval n as long ) as string
+    if( n < 1 ) then return ""
+    dim as long st, ln, cnt
+    if( FindPart( s, d, n, st, ln, cnt ) ) then
+        return mid( s, st, ln )
+    end if
+    return ""
+end function
+
+'' How many parts text has when split on mark: 0 for "", otherwise the marks + 1.
+public function DCount( byref text as const string, byref mark as const string ) as long
+    if( len( text ) = 0 ) then return 0
+    dim as long n = 1
+    dim as long p = instr( text, mark )
+    while( p > 0 )
+        n += 1
+        p = instr( p + 1, text, mark )
+    wend
+    return n
+end function
+
+'' s with part n replaced by newPart; n = -1 appends.  Missing parts are added, empty.
+function ReplacePart( byref s as const string, byref d as const string, byval n as long, _
+                              byref newPart as const string ) as string
+    if( n = -1 ) then
+        if( len( s ) = 0 ) then return newPart
+        return s & d & newPart
+    end if
+    if( n < 1 ) then return s
+    dim as long st, ln, cnt
+    if( FindPart( s, d, n, st, ln, cnt ) ) then
+        return left( s, st - 1 ) & newPart & mid( s, st + ln )
+    end if
+    return s & string( n - cnt, d ) & newPart
+end function
+
+'' s with newPart inserted before part n; n = -1, or n past the end, appends.
+function InsertPart( byref s as const string, byref d as const string, byval n as long, _
+                             byref newPart as const string ) as string
+    if( n = -1 ) then return ReplacePart( s, d, -1, newPart )
+    if( n < 1 ) then return s
+    if( len( s ) = 0 ) then return ReplacePart( s, d, n, newPart )
+    dim as long st, ln, cnt
+    if( FindPart( s, d, n, st, ln, cnt ) ) then
+        return left( s, st - 1 ) & newPart & d & mid( s, st )
+    end if
+    return s & string( n - cnt, d ) & newPart
+end function
+
+'' s with part n and one of its marks taken out.
+function RemovePart( byref s as const string, byref d as const string, byval n as long ) as string
+    if( n < 1 ) then return s
+    dim as long st, ln, cnt
+    if( FindPart( s, d, n, st, ln, cnt ) = FALSE ) then return s
+    if( st + ln > len( s ) ) then
+        '' the last part: take the mark before it, if there is one
+        if( st = 1 ) then return ""
+        return left( s, st - 2 )
+    end if
+    return left( s, st - 1 ) & mid( s, st + ln + 1 )
+end function
+
+public function Extract( byref rec as const string, byval f as long, _
+                         byval v as long = 0, byval s as long = 0 ) as string
+    if( f < 1 ) then return rec
+    dim as string fld = Part( rec, FM, f )
+    if( v < 1 ) then return fld
+    dim as string vl = Part( fld, VM, v )
+    if( s < 1 ) then return vl
+    return Part( vl, SVM, s )
+end function
+
+public function Replace( byref rec as const string, byval f as long, byval v as long, _
+                         byval s as long, byref text as const string ) as string
+    if( f = 0 ) then return text
+    if( v = 0 ) then return ReplacePart( rec, FM, f, text )
+    dim as string fld = Part( rec, FM, f )
+    dim as string newFld
+    if( s = 0 ) then
+        newFld = ReplacePart( fld, VM, v, text )
+    else
+        dim as string vl = Part( fld, VM, v )
+        newFld = ReplacePart( fld, VM, v, ReplacePart( vl, SVM, s, text ) )
+    end if
+    return ReplacePart( rec, FM, f, newFld )
+end function
+
+public function Insert( byref rec as const string, byval f as long, byval v as long, _
+                        byval s as long, byref text as const string ) as string
+    if( f = 0 ) then return rec
+    if( v = 0 ) then return InsertPart( rec, FM, f, text )
+    dim as string fld = Part( rec, FM, f )
+    dim as string newFld
+    if( s = 0 ) then
+        newFld = InsertPart( fld, VM, v, text )
+    else
+        dim as string vl = Part( fld, VM, v )
+        newFld = ReplacePart( fld, VM, v, InsertPart( vl, SVM, s, text ) )
+    end if
+    return ReplacePart( rec, FM, f, newFld )
+end function
+
+public function Remove( byref rec as const string, byval f as long, _
+                        byval v as long = 0, byval s as long = 0 ) as string
+    if( f < 1 ) then return rec
+    if( v < 1 ) then return RemovePart( rec, FM, f )
+    dim as long st, ln, cnt
+    if( FindPart( rec, FM, f, st, ln, cnt ) = FALSE ) then return rec
+    dim as string fld = mid( rec, st, ln )
+    dim as string newFld
+    if( s < 1 ) then
+        newFld = RemovePart( fld, VM, v )
+    else
+        if( FindPart( fld, VM, v, st, ln, cnt ) = FALSE ) then return rec
+        newFld = ReplacePart( fld, VM, v, RemovePart( Part( fld, VM, v ), SVM, s ) )
+    end if
+    return ReplacePart( rec, FM, f, newFld )
+end function
+
+'' Finds needle: among the fields of rec (f = 0), among the values of field f (v = 0), or
+'' among the subvalues of value v of field f.  TRUE with pos its place; FALSE with pos the
+'' place a new one would be appended at.
+public function Locate( byref needle as const string, byref rec as const string, _
+                        byval f as long, byval v as long, byref pos_ as long ) as boolean
+    dim as string area
+    dim as string d
+    if( f < 1 ) then
+        area = rec : d = FM
+    elseif( v < 1 ) then
+        area = Part( rec, FM, f ) : d = VM
+    else
+        area = Extract( rec, f, v ) : d = SVM
+    end if
+    dim as long n = DCount( area, d )
+    for i as long = 1 to n
+        if( Part( area, d, i ) = needle ) then
+            pos_ = i
+            return TRUE
+        end if
+    next
+    pos_ = n + 1
+    return FALSE
+end function
+
+'' ---------------------------------------------------------------- UTF-8 and names
+
+'' TRUE when s is well-formed UTF-8: no overlong forms, no surrogates, nothing past U+10FFFF.
+public function IsValidUtf8( byref s as const string ) as boolean
+    dim as long n = len( s )
+    if( n = 0 ) then return TRUE
+    dim as const ubyte ptr p = cptr( const ubyte ptr, strptr( s ) )
+    dim as long i = 0
+    while( i < n )
+        dim as ulong c = p[i]
+        if( c < &h80 ) then
+            i += 1
+        else
+            dim as long need
+            dim as ulong cp, minCp
+            if( ( c and &hE0 ) = &hC0 ) then
+                need = 1 : cp = c and &h1F : minCp = &h80
+            elseif( ( c and &hF0 ) = &hE0 ) then
+                need = 2 : cp = c and &h0F : minCp = &h800
+            elseif( ( c and &hF8 ) = &hF0 ) then
+                need = 3 : cp = c and &h07 : minCp = &h10000
+            else
+                return FALSE
+            end if
+            if( i + need > n - 1 ) then return FALSE     '' the sequence runs past the end
+            for k as long = 1 to need
+                dim as ulong cc = p[i + k]
+                if( ( cc and &hC0 ) <> &h80 ) then return FALSE
+                cp = ( cp shl 6 ) or ( cc and &h3F )
+            next
+            if( cp < minCp ) then return FALSE
+            if( cp > &h10FFFF ) then return FALSE
+            if( ( cp >= &hD800 ) andalso ( cp <= &hDFFF ) ) then return FALSE
+            i += need + 1
+        end if
+    wend
+    return TRUE
+end function
+
+'' A record id: 1 to 255 bytes of UTF-8, no marks and no control characters.
+public function IsValidId( byref id as const string ) as boolean
+    dim as long n = len( id )
+    if( ( n = 0 ) orelse ( n > 255 ) ) then return FALSE
+    dim as const ubyte ptr p = cptr( const ubyte ptr, strptr( id ) )
+    for i as long = 0 to n - 1
+        if( ( p[i] < 32 ) orelse ( p[i] = 127 ) ) then return FALSE
+    next
+    return IsValidUtf8( id )
+end function
+
+'' A file or field name: 1 to 64 of A-Z a-z 0-9 _ . -, starting with a letter.
+public function IsValidName( byref nm as const string ) as boolean
+    dim as long n = len( nm )
+    if( ( n = 0 ) orelse ( n > 64 ) ) then return FALSE
+    for i as long = 1 to n
+        dim as long c = asc( nm, i )
+        dim as boolean ok_ = ( ( c >= 65 ) andalso ( c <= 90 ) ) orelse ( ( c >= 97 ) andalso ( c <= 122 ) )
+        if( i > 1 ) then
+            ok_ = ok_ orelse ( ( c >= 48 ) andalso ( c <= 57 ) ) orelse ( c = 95 ) orelse ( c = 46 ) orelse ( c = 45 )
+        end if
+        if( ok_ = FALSE ) then return FALSE
+    next
+    return TRUE
+end function
+
+'' ---------------------------------------------------------------- CRC-32 (IEEE)
+
+dim shared as ulong crcTable( 0 to 255 )
+dim shared as boolean crcReady = FALSE
+
+private sub CrcInit( )
+    for i as long = 0 to 255
+        dim as ulong c = i
+        for k as long = 1 to 8
+            if( c and 1 ) then
+                c = &hEDB88320ul xor ( c shr 1 )
+            else
+                c = c shr 1
+            end if
+        next
+        crcTable( i ) = c
+    next
+    crcReady = TRUE
+end sub
+
+'' Continues a CRC-32 over n bytes at p.  Start with crc = 0.
+public function Crc32( byval crc as ulong, byval p as const ubyte ptr, byval n as longint ) as ulong
+    if( crcReady = FALSE ) then CrcInit( )
+    dim as ulong c = crc xor &hFFFFFFFFul
+    for i as longint = 0 to n - 1
+        c = crcTable( ( c xor p[i] ) and &hFF ) xor ( c shr 8 )
+    next
+    return c xor &hFFFFFFFFul
+end function
+
+'' ---------------------------------------------------------------- display
+
+'' text with its marks made visible the traditional way: FM ^, VM ], SVM \, TM {, IM _
+public function ShowMarks( byref text as const string ) as string
+    dim as string s = text
+    for i as long = 1 to len( s )
+        select case asc( s, i )
+        case 29 : mid( s, i, 1 ) = "^"
+        case 30 : mid( s, i, 1 ) = "]"
+        case 31 : mid( s, i, 1 ) = "\"
+        case 26 : mid( s, i, 1 ) = "{"
+        case 28 : mid( s, i, 1 ) = "_"
+        end select
+    next
+    return s
+end function
+
+'' How many characters (code points) UTF-8 text holds -- len( ) counts bytes.
+public function CharCount( byref text as const string ) as long
+    dim as long n = 0
+    dim as const ubyte ptr p = cptr( const ubyte ptr, strptr( text ) )
+    for i as long = 0 to len( text ) - 1
+        if( ( p[i] and &hC0 ) <> &h80 ) then n += 1
+    next
+    return n
+end function
+
+'' UTF-8 text cut or padded with spaces to exactly cols characters, for columns.  It is
+'' never cut inside a character.
+public function PadText( byref text as const string, byval cols as long ) as string
+    if( cols <= 0 ) then return ""
+    dim as const ubyte ptr p = cptr( const ubyte ptr, strptr( text ) )
+    dim as long chars = 0
+    for i as long = 0 to len( text ) - 1
+        if( ( p[i] and &hC0 ) <> &h80 ) then
+            if( chars = cols ) then return left( text, i )
+            chars += 1
+        end if
+    next
+    return text & space( cols - chars )
+end function
+
+'' ---------------------------------------------------------------- associated values
+''
+'' Associated fields run in parallel: value n of each belongs together (a book's borrowers in
+'' field 6 and their due dates in field 7).  These keep them together.  fieldList names the
+'' fields, commas between ("6,7"); a group of values has FM between them, one per field.
+
+private function AssocField( byref fieldList as const string, byval i as long ) as long
+    return valint( Part( fieldList, ",", i ) )
+end function
+
+'' How many entries the group holds: the most values any of its fields has.
+public function AssocCount( byref rec as const string, byref fieldList as const string ) as long
+    dim as long n = 0
+    for i as long = 1 to DCount( fieldList, "," )
+        dim as long c = DCount( Extract( rec, AssocField( fieldList, i ) ), VM )
+        if( c > n ) then n = c
+    next
+    return n
+end function
+
+'' Adds an entry at the end of every field of the group, all at the same position.
+public sub AssocAppend( byref rec as string, byref fieldList as const string, byref values as const string )
+    dim as long at = AssocCount( rec, fieldList ) + 1
+    for i as long = 1 to DCount( fieldList, "," )
+        rec = Replace( rec, AssocField( fieldList, i ), at, 0, Part( values, FM, i ) )
+    next
+end sub
+
+'' Entry n of the group: its values, FM between them.
+public function AssocGet( byref rec as const string, byref fieldList as const string, byval n as long ) as string
+    dim as string r = ""
+    for i as long = 1 to DCount( fieldList, "," )
+        r &= iif( i > 1, FM, "" ) & Extract( rec, AssocField( fieldList, i ), n )
+    next
+    return r
+end function
+
+'' Replaces entry n of the group.
+public sub AssocSet( byref rec as string, byref fieldList as const string, byval n as long, byref values as const string )
+    for i as long = 1 to DCount( fieldList, "," )
+        rec = Replace( rec, AssocField( fieldList, i ), n, 0, Part( values, FM, i ) )
+    next
+end sub
+
+'' Removes entry n from every field of the group.
+public sub AssocRemove( byref rec as string, byref fieldList as const string, byval n as long )
+    for i as long = 1 to DCount( fieldList, "," )
+        dim as long f = AssocField( fieldList, i )
+        if( n <= DCount( Extract( rec, f ), VM ) ) then rec = Remove( rec, f, n )
+    next
+end sub
+
+'' The entry whose value in field keyField is value: its position, or 0.
+public function AssocFind( byref rec as const string, byval keyField as long, byref value as const string ) as long
+    dim as long p
+    if( Locate( value, rec, keyField, 0, p ) ) then return p
+    return 0
+end function
+
+'' ---------------------------------------------------------------- columns
+
+'' One line of a table: cells (FM between) each padded or cut to its width, by characters.
+'' widths: commas between; a negative width aligns that column to the right.
+public function Columns( byref cells as const string, byref widths as const string, byref gap as const string = " " ) as string
+    dim as string r = ""
+    for i as long = 1 to DCount( widths, "," )
+        dim as long w = valint( Part( widths, ",", i ) )
+        dim as string c = Part( cells, FM, i )
+        if( i > 1 ) then r &= gap
+        if( w < 0 ) then
+            dim as string cut = PadText( c, -w )
+            c = rtrim( cut )
+            dim as long n = CharCount( c )
+            r &= space( -w - n ) & c
+        else
+            r &= PadText( c, w )
+        end if
+    next
+    return r
+end function

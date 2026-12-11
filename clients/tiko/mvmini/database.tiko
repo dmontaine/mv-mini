@@ -1,0 +1,950 @@
+#module "mvmini"
+#import "std/fs"
+#import "std/net"
+#import "std/tls"
+#import "std/containers"
+using containers
+'' Database -- the whole API, every call made by mvmini-server over the network.
+''
+''   CONNECTING
+''     Connect( host, port, token )       to mvmini-server; host may be
+''                                        "unix:/path/to/socket" (port is then ignored)
+''     UseTls( [caFile] [, serverName] )  before Connect: TCP connections use TLS, checking the
+''                                        server's certificate against the system's roots plus
+''                                        caFile's, and its name against serverName (or host)
+''     ConnectTo( where, token [, caFile] )  Connect to "HOST:PORT", "tls:HOST:PORT" or "unix:PATH"
+''     ConnectEnv( [where] )              ConnectTo where, else $MVMINI_WHERE, else 127.0.0.1:7171,
+''                                        token $MVMINI_TOKEN, caFile $MVMINI_TLS_CA: as the tools do
+''     Reconnect( )                       Connect again with the same arguments (locks are gone)
+''     Ping( )                            MV_OK while the database answers
+''     Close( )                           the server releases every lock this session held
+''     Exec( args, results )              one command as the wire has it: args[0] its number
+''                                        (CMD_...), then its arguments; results its answers
+''
+''   FILES
+''     CreateFile( file )   DeleteFile( file )   ListFiles( names )   Compact( file )
+''     SetFileSync( file, mode )          MV_SYNC_DEFAULT / MV_SYNC_ON / MV_SYNC_OFF
+''     SetLimits( file, maxBytes, maxRecords )      0: no limit
+''     FileInfo( file, info )             records, bytes, live bytes, sync, limits, indexes
+''
+''   RECORDS
+''     Read( file, id, rec )                   Write( file, id, rec )       releases this session's lock
+''     ReadU( file, id, rec [, waitMs] )       WriteU( file, id, rec )      keeps it
+''         ReadU locks, then reads.  MV_NOT_FOUND from ReadU still leaves the record locked,
+''         so a new record can be made without another session making it first.
+''     DeleteRecord( file, id )               releases the lock
+''     Exists( file, id )                     MV_OK or MV_NOT_FOUND
+''     ReadV( file, id, field, value )        WriteV( file, id, field, value )
+''     ReadArray( file, id, fields() )        WriteArray( file, id, fields() )    fields(0) is field 1
+''     ReadMany( file, ids, recs(), missing ) WriteMany( file, ids, recs() )      one round trip;
+''                                            WriteMany stores all or none
+''     ReadStamp( file, id, rec, stamp )      WriteIf( file, id, rec, stamp )
+''         optimistic writing: WriteIf answers MV_CHANGED if anyone wrote the record since
+''     SelectAll( file, ids )                 every id, FM between them, sorted: numeric ids by
+''                                            number (2 before 10) first, then the rest in byte order
+''     SelectPage( file, after, n, ids )      the next n ids after `after` in that order
+''     Count( file, n )                       NextId( file, id )    "1", "2", ... unused ids
+''     NextSeq( name, value )   SetSeq( name, value )               named counters, no record needed
+''
+''   TRANSACTIONS
+''     BeginTransaction( )   Commit( )   Rollback( )   InTransaction( )
+''         writes wait until Commit, then are stored all together or not at all -- even across a
+''         crash.  This session's reads see its own waiting writes.  Rollback releases the locks
+''         the transaction's writes would have released; any other locks stay.
+''
+''   LOCKS (mandatory: another session cannot write a record you hold)
+''     Lock( file, id [, waitMs] )   LockShared( file, id [, waitMs] )   Unlock( file, id )
+''     LockFile( file [, waitMs] )   UnlockFile( file )                  UnlockAll( )
+''     waitMs = 0 answers at once; otherwise it waits up to waitMs for the other session.
+''
+''   INDEXES (on any field; multivalued fields are indexed value by value)
+''     CreateIndex( file, field [, conv] )   conv "" exact; "N" numeric order; a code: through
+''                                           that conversion ("MCU": found in any case)
+''     DeleteIndex( file, field )   ListIndexes( file, fields )   IndexConversion( file, field, conv )
+''     Find( file, field, value, ids )                 exact match; ids FM between them
+''     FindRange( file, field, lo, hi, ids )           lo..hi, either "" for an open end
+''     FindPrefix( file, field, prefix, ids )
+''
+''   THE DICTIONARY (optional: field numbers always work without it)
+''     DefineField( file, name, field [, oconv, iconv, description] )
+''     RemoveField( file, name )   ListFields( file, names )   FieldNo( file, name )
+''     GetField( file, name, field, oconv, iconv, description )
+''     GetDictionary( file, names, fields, oconvs, iconvs, descriptions )    all of it at once
+''     ReadNamed( file, id, name, value [, convert] )      through the output conversion
+''     WriteNamed( file, id, name, value [, convert] )     through the input conversion
+''     FindNamed( file, name, value, ids [, convert] )
+''     maintenance (dictionary.tiko): RenameField  SetFieldConversions  SetFieldDescription
+''       ClearDictionary  CopyDictionary  ExportDictionary  ImportDictionary  FieldNames
+''       CheckRecord  CacheDictionary
+''
+''   CHANGES, OPERATIONS, EXTENSIONS
+''     Watch( file )   Unwatch( file )   WaitChange( waitMs, changes )    "" / "*": every file
+''     Stats( info )   Backup( folder )   SetAudit( file )   GetAudit( file )
+''     CallExtension( command, args, result )   ListExtensions( names )
+''         commands the server runs itself: built into it, or Lua scripts (--lua-dir)
+''
+'' Lists come back as dynamic arrays with FM between the entries: use DCount( list, FM ) and
+'' Part( list, FM, i ).  One Database is one session (one connection), with its own locks,
+'' transaction and watches, and is used by one thread at a time: give each thread its own.
+
+public type Database
+    declare constructor( )
+    declare destructor( )
+
+    declare function Connect( byref host as const string, byval port as long = 7171, _
+                              byref token as const string = "", byval timeoutMs as long = 5000 ) as long
+    declare function Reconnect( ) as long
+    declare function UseTls( byref caFile as const string = "", byref serverName as const string = "" ) as long
+    declare function ConnectTo( byref where as const string, byref token as const string = "", _
+                                byref caFile as const string = "", byval timeoutMs as long = 5000 ) as long
+    declare function ConnectEnv( byref where as const string = "" ) as long
+    declare function Ping( ) as long
+    declare sub Close( )
+    declare const function IsOpen( ) as boolean
+    declare const function IsRemote( ) as boolean
+    declare const function ServerVersion( ) as string      '' the server's version, from its HELLO
+    declare const function ServerProtocol( ) as long        '' the protocol the server speaks
+    declare const function LastError( ) as string
+    declare const function LastStatus( ) as long
+
+    declare function CreateFile( byref file as const string ) as long
+    declare function DeleteFile( byref file as const string ) as long
+    declare function ListFiles( byref names as string ) as long
+    declare function Compact( byref file as const string ) as long
+    declare function SetFileSync( byref file as const string, byval mode as long ) as long
+    declare function SetLimits( byref file as const string, byval maxBytes as long, byval maxRecords as long ) as long
+    declare function FileInfo( byref file as const string, byref info as string ) as long
+
+    declare function Read( byref file as const string, byref id as const string, byref rec as string ) as long
+    declare function ReadU( byref file as const string, byref id as const string, byref rec as string, _
+                            byval waitMs as long = 0 ) as long
+    declare function Write( byref file as const string, byref id as const string, byref rec as const string ) as long
+    declare function WriteU( byref file as const string, byref id as const string, byref rec as const string ) as long
+    declare function DeleteRecord( byref file as const string, byref id as const string ) as long
+    declare function Exists( byref file as const string, byref id as const string ) as long
+    declare function ReadV( byref file as const string, byref id as const string, byval fieldNum as long, byref value as string ) as long
+    declare function WriteV( byref file as const string, byref id as const string, byval fieldNum as long, byref value as const string ) as long
+    declare function ReadArray( byref file as const string, byref id as const string, fields as Array( of string ) ) as long
+    declare function WriteArray( byref file as const string, byref id as const string, fields as Array( of string ) ) as long
+    declare function ReadMany( byref file as const string, byref ids as const string, recs as Array( of string ), _
+                               byref missing as string ) as long
+    declare function WriteMany( byref file as const string, byref ids as const string, recs as Array( of string ) ) as long
+    declare function ReadStamp( byref file as const string, byref id as const string, byref rec as string, byref stamp as string ) as long
+    declare function WriteIf( byref file as const string, byref id as const string, byref rec as const string, _
+                              byref stamp as const string ) as long
+    declare function SelectAll( byref file as const string, byref ids as string ) as long
+    declare function SelectPage( byref file as const string, byref after as const string, byval n as long, byref ids as string ) as long
+    declare function Count( byref file as const string, byref n as long ) as long
+    declare function NextId( byref file as const string, byref id as string ) as long
+    declare function NextSeq( byref seqName as const string, byref value as string ) as long
+    declare function SetSeq( byref seqName as const string, byref value as const string ) as long
+
+    declare function BeginTransaction( ) as long
+    declare function Commit( ) as long
+    declare function Rollback( ) as long
+    declare function InTransaction( ) as boolean
+
+    declare function Lock( byref file as const string, byref id as const string, byval waitMs as long = 0 ) as long
+    declare function LockShared( byref file as const string, byref id as const string, byval waitMs as long = 0 ) as long
+    declare function Unlock( byref file as const string, byref id as const string ) as long
+    declare function LockFile( byref file as const string, byval waitMs as long = 0 ) as long
+    declare function UnlockFile( byref file as const string ) as long
+    declare function UnlockAll( ) as long
+
+    declare function CreateIndex( byref file as const string, byval fieldNum as long, byref conv as const string = "" ) as long
+    declare function DeleteIndex( byref file as const string, byval fieldNum as long ) as long
+    declare function ListIndexes( byref file as const string, byref fields as string ) as long
+    declare function IndexConversion( byref file as const string, byval fieldNum as long, byref conv as string ) as long
+    declare function Find( byref file as const string, byval fieldNum as long, byref value as const string, byref ids as string ) as long
+    declare function FindRange( byref file as const string, byval fieldNum as long, byref lo as const string, _
+                                byref hi as const string, byref ids as string ) as long
+    declare function FindPrefix( byref file as const string, byval fieldNum as long, byref prefix as const string, byref ids as string ) as long
+
+    declare function DefineField( byref file as const string, byref fieldName as const string, byval fieldNum as long, _
+                                  byref oconv as const string = "", byref iconv as const string = "", _
+                                  byref description as const string = "" ) as long
+    declare function RemoveField( byref file as const string, byref fieldName as const string ) as long
+    declare function ListFields( byref file as const string, byref names as string ) as long
+    declare function GetField( byref file as const string, byref fieldName as const string, byref fieldNum as long, _
+                               byref oconv as string, byref iconv as string, byref description as string ) as long
+    declare function GetDictionary( byref file as const string, byref names as string, byref fields as string, _
+                                    byref oconvs as string, byref iconvs as string, byref descriptions as string ) as long
+    declare function FieldNo( byref file as const string, byref fieldName as const string ) as long
+    declare function ReadNamed( byref file as const string, byref id as const string, byref fieldName as const string, _
+                                byref value as string, byval convert as boolean = TRUE ) as long
+    declare function WriteNamed( byref file as const string, byref id as const string, byref fieldName as const string, _
+                                 byref value as const string, byval convert as boolean = TRUE ) as long
+    declare function FindNamed( byref file as const string, byref fieldName as const string, byref value as const string, _
+                                byref ids as string, byval convert as boolean = TRUE ) as long
+
+    '' dictionary maintenance (dictionary.tiko)
+    declare function RenameField( byref file as const string, byref oldName as const string, byref newName as const string ) as long
+    declare function SetFieldConversions( byref file as const string, byref fieldName as const string, _
+                                          byref oconv as const string, byref iconv as const string ) as long
+    declare function SetFieldDescription( byref file as const string, byref fieldName as const string, byref description as const string ) as long
+    declare function ClearDictionary( byref file as const string ) as long
+    declare function CopyDictionary( byref fromFile as const string, byref toFile as const string, byval replaceAll as boolean = FALSE ) as long
+    declare function ExportDictionary( byref file as const string, byref text as string ) as long
+    declare function ImportDictionary( byref file as const string, byref text as const string, byval replaceAll as boolean = FALSE ) as long
+    declare function FieldNames( byref file as const string, byval fieldNum as long, byref names as string ) as long
+    declare function CheckRecord( byref file as const string, byref rec as const string, byref problems as string ) as long
+    declare sub CacheDictionary( byval yes as boolean )
+
+    '' changes and operations
+    declare function Watch( byref file as const string = "" ) as long
+    declare function Unwatch( byref file as const string = "" ) as long
+    declare function WaitChange( byval waitMs as long, byref changes as string ) as long
+    declare function Stats( byref info as string ) as long
+    declare function Backup( byref folder as const string ) as long
+    declare function SetAudit( byref file as const string ) as long
+    declare function GetAudit( byref file as string ) as long
+
+    '' extensions: commands the server runs (built into it, or Lua with --lua-dir)
+    declare function CallExtension( byref command as const string, byref args as const string, byref result as string ) as long
+    declare function ListExtensions( byref names as string ) as long
+
+    '' one command as the wire has it: args[0] its number (CMD_...), then its arguments
+    declare function Exec( args as Array( of string ), results as Array( of string ) ) as long
+
+private:
+    declare constructor( byref other as const Database )
+    declare operator let( byref other as const Database )
+    declare function Run( byval cmd as long, byval n as long, byref a1 as const string = "", byref a2 as const string = "", _
+                          byref a3 as const string = "", byref a4 as const string = "", byref a5 as const string = "", _
+                          byref a6 as const string = "" ) as long
+    declare function Note( byval st as long, byref msg as const string ) as long
+    declare sub DropConnection( )
+    declare function DictInfo( byref file as const string, byref fieldName as const string, byref fieldNum as long, _
+                               byref oconv as string, byref iconv as string ) as long
+    declare sub Forget( byref file as const string )
+
+    as fs.Stream ptr sock              '' the connection to mvmini-server, whichever kind
+    as net.TcpStream ptr tcp
+    as net.UnixStream ptr unx
+    as tls.TlsStream ptr tlsS          '' over tcp, when UseTls was called
+    as boolean useTls_
+    as tls.TlsConfig tlsCfg_
+    as string tlsName_
+    as Array( of string ) res          '' the results of the last command
+    as string lastMsg
+    as long lastSt
+    as string host_                    '' what Connect was given, for Reconnect
+    as long port_
+    as string token_
+    as long timeout_
+    as string serverVersion_
+    as long serverProtocol_
+    as boolean cacheDict
+    as Map( of string, string ) dictCache   '' file -> its dictionary (GetDictionary's five lists, IM between)
+end type
+
+constructor Database( )
+    this.sock = 0
+    this.tcp = 0
+    this.unx = 0
+    this.tlsS = 0
+    this.useTls_ = FALSE
+    this.serverProtocol_ = 0
+    this.cacheDict = FALSE
+end constructor
+
+destructor Database( )
+    this.Close( )
+end destructor
+
+const function Database.IsOpen( ) as boolean
+    return ( this.sock <> 0 )
+end function
+
+const function Database.IsRemote( ) as boolean
+    return ( this.sock <> 0 )
+end function
+
+const function Database.LastError( ) as string
+    return this.lastMsg
+end function
+
+const function Database.LastStatus( ) as long
+    return this.lastSt
+end function
+
+function Database.Note( byval st as long, byref msg as const string ) as long
+    this.lastSt = st
+    if( st = MV_OK ) then
+        this.lastMsg = ""
+    elseif( len( msg ) > 0 ) then
+        this.lastMsg = msg
+    else
+        this.lastMsg = StatusText( st )
+    end if
+    return st
+end function
+
+function Database.Connect( byref host as const string, byval port as long, byref token as const string, _
+                           byval timeoutMs as long ) as long
+    if( this.IsOpen( ) ) then return this.Note( MV_ALREADY_OPEN, "" )
+    this.host_ = host
+    this.port_ = port
+    this.token_ = token
+    this.timeout_ = timeoutMs
+    if( lcase( left( host, 5 ) ) = "unix:" ) then
+        this.unx = new net.UnixStream( )
+        dim as net.NetResultBool r = this.unx->Connect( mid( host, 6 ), timeoutMs )
+        if( r.IsOk( ) = FALSE ) then
+            dim as string m = r.Failure( ).Message( )
+            delete this.unx
+            this.unx = 0
+            return this.Note( MV_NETWORK, m )
+        end if
+        this.sock = this.unx
+    else
+        if( ( port < 1 ) orelse ( port > 65535 ) ) then return this.Note( MV_BAD_ARGUMENT, "bad port " & port )
+        this.tcp = new net.TcpStream( )
+        dim as net.NetResultBool r = this.tcp->ConnectHost( host, cast( ushort, port ), timeoutMs )
+        if( r.IsOk( ) = FALSE ) then
+            dim as string m = r.Failure( ).Message( )
+            delete this.tcp
+            this.tcp = 0
+            return this.Note( MV_NETWORK, m )
+        end if
+        discard this.tcp->SetNoDelay( TRUE )
+        TuneKeepAlive( this.tcp )             '' a server whose machine went away is noticed in ~90 s
+        this.sock = this.tcp
+        if( this.useTls_ ) then
+            dim as string why = TlsStackProblem( )
+            if( len( why ) > 0 ) then
+                this.DropConnection( )
+                return this.Note( MV_BAD_ARGUMENT, why )
+            end if
+            '' the handshake, within the same time as connecting; the certificate is checked here
+            this.tlsS = new tls.TlsStream( )
+            if( timeoutMs > 0 ) then discard this.tcp->SetReadTimeout( timeoutMs )
+            dim as tls.TlsResultBool hs = this.tlsS->Connect( *this.tcp, _
+                iif( len( this.tlsName_ ) > 0, this.tlsName_, host ), this.tlsCfg_ )
+            discard this.tcp->SetReadTimeout( 0 )
+            if( hs.IsOk( ) = FALSE ) then
+                dim as string m = hs.Failure( ).Message( )
+                this.DropConnection( )
+                return this.Note( MV_NETWORK, "TLS: " & m )
+            end if
+            this.sock = this.tlsS
+        end if
+    end if
+    '' the HELLO says which protocol this library speaks; the answer says the server's
+    dim as long st = this.Run( CMD_HELLO, 2, token, "p" & PROTOCOL & " " & VERSION )
+    if( st <> MV_OK ) then
+        dim as string m = this.lastMsg
+        this.DropConnection( )
+        return this.Note( st, m )
+    end if
+    dim as long theirs = 1                        '' a 0.2.0 server answers with no version
+    this.serverVersion_ = "0.2.0"
+    if( this.res.Count( ) >= 2 ) then
+        this.serverVersion_ = this.res[0]
+        theirs = valint( this.res[1] )
+    end if
+    this.serverProtocol_ = theirs
+    if( theirs < MIN_PROTOCOL ) then
+        this.DropConnection( )
+        return this.Note( MV_VERSION, "mvmini-server " & this.serverVersion_ & " speaks protocol " & theirs & _
+                          "; this program needs " & MIN_PROTOCOL & " or later" )
+    end if
+    return MV_OK
+end function
+
+const function Database.ServerVersion( ) as string
+    return this.serverVersion_
+end function
+
+const function Database.ServerProtocol( ) as long
+    return this.serverProtocol_
+end function
+
+'' From here on Connect over TCP uses TLS (Unix sockets never do).  The server's certificate must
+'' chain to one of the system's trusted roots or to one in caFile (PEM; a self-signed certificate
+'' can be its own), and name serverName, or the host given to Connect when that is "".
+function Database.UseTls( byref caFile as const string, byref serverName as const string ) as long
+    if( this.IsOpen( ) ) then return this.Note( MV_ALREADY_OPEN, "UseTls comes before Connect" )
+    dim as string why = TlsStackProblem( )
+    if( len( why ) > 0 ) then return this.Note( MV_BAD_ARGUMENT, why )
+    dim as tls.TlsConfig fresh
+    this.tlsCfg_ = fresh
+    if( len( caFile ) > 0 ) then
+        dim as tls.TlsResultBool r = this.tlsCfg_.AddRootFile( caFile )
+        if( r.IsOk( ) = FALSE ) then return this.Note( MV_BAD_ARGUMENT, "TLS: " & r.Failure( ).Message( ) )
+    end if
+    this.tlsName_ = serverName
+    this.useTls_ = TRUE
+    return this.Note( MV_OK, "" )
+end function
+
+'' Connect, from one string: "HOST:PORT", "tls:HOST:PORT" (TLS, with caFile as UseTls's), or
+'' "unix:PATH".  An IPv6 host is written in brackets: "[::1]:7171".  For the tools' WHERE.
+function Database.ConnectTo( byref where as const string, byref token as const string, _
+                             byref caFile as const string, byval timeoutMs as long ) as long
+    if( lcase( left( where, 5 ) ) = "unix:" ) then return this.Connect( where, 0, token, timeoutMs )
+    dim as string hp = where
+    if( lcase( left( hp, 4 ) ) = "tls:" ) then
+        hp = mid( hp, 5 )
+        dim as long st = this.UseTls( caFile )
+        if( st <> MV_OK ) then return st
+    end if
+    dim as long c = instrrev( hp, ":" )
+    if( c < 2 ) then return this.Note( MV_BAD_ARGUMENT, "expected HOST:PORT, tls:HOST:PORT or unix:PATH, not " & where )
+    dim as string h = left( hp, c - 1 )
+    if( ( left( h, 1 ) = "[" ) andalso ( right( h, 1 ) = "]" ) ) then h = mid( h, 2, len( h ) - 2 )
+    return this.Connect( h, valint( mid( hp, c + 1 ) ), token, timeoutMs )
+end function
+
+'' ConnectTo as the MV Mini tools do: where, else $MVMINI_WHERE, else 127.0.0.1:7171; the token
+'' from $MVMINI_TOKEN; extra trusted TLS roots from $MVMINI_TLS_CA.
+function Database.ConnectEnv( byref where as const string ) as long
+    dim as string w = where
+    if( len( w ) = 0 ) then w = environ( "MVMINI_WHERE" )
+    if( len( w ) = 0 ) then w = "127.0.0.1:7171"
+    return this.ConnectTo( w, environ( "MVMINI_TOKEN" ), environ( "MVMINI_TLS_CA" ) )
+end function
+
+'' Connects again with what the last Connect was given -- after the server restarted, say.
+'' The old session's locks and transaction are gone: whatever they protected must be redone.
+function Database.Reconnect( ) as long
+    if( len( this.host_ ) = 0 ) then return this.Note( MV_NOT_OPEN, "Reconnect needs an earlier Connect" )
+    this.DropConnection( )
+    this.dictCache.Clear( )
+    return this.Connect( this.host_, this.port_, this.token_, this.timeout_ )
+end function
+
+function Database.Ping( ) as long
+    return this.Run( CMD_PING, 0 )
+end function
+
+sub Database.DropConnection( )
+    if( this.tlsS <> 0 ) then
+        discard this.tlsS->Close( )
+        delete this.tlsS
+        this.tlsS = 0
+    end if
+    if( this.tcp <> 0 ) then
+        discard this.tcp->Close( )
+        delete this.tcp
+        this.tcp = 0
+    end if
+    if( this.unx <> 0 ) then
+        discard this.unx->Close( )
+        delete this.unx
+        this.unx = 0
+    end if
+    this.sock = 0
+end sub
+
+sub Database.Close( )
+    this.dictCache.Clear( )
+    '' the server releases this session's locks, transaction and watches when the connection ends
+    this.DropConnection( )
+end sub
+
+function Database.Exec( args as Array( of string ), results as Array( of string ) ) as long
+    results.Clear( )
+    if( this.sock = 0 ) then return this.Note( MV_NOT_OPEN, "" )
+    if( FrameSize( args ) > MAX_FRAME ) then
+        return this.Note( MV_TOO_LARGE, "the request is larger than the service takes at once (300 MB): send less at a time" )
+    end if
+    dim as Array( of string ) reply
+    if( ( SendFrame( this.sock, args ) = FALSE ) orelse ( RecvFrame( this.sock, reply ) = FALSE ) ) then
+        this.DropConnection( )
+        return this.Note( MV_NETWORK, "the connection to mvmini-server was lost" )
+    end if
+    if( reply.Count( ) < 2 ) then return this.Note( MV_PROTOCOL, "short reply from mvmini-server" )
+    for i as long = 2 to reply.Count( ) - 1
+        results.Push( reply[i] )
+    next
+    return this.Note( valint( reply[0] ), reply[1] )
+end function
+
+function Database.Run( byval cmd as long, byval n as long, byref a1 as const string, byref a2 as const string, _
+                       byref a3 as const string, byref a4 as const string, byref a5 as const string, _
+                       byref a6 as const string ) as long
+    dim as Array( of string ) a
+    a.Push( str( cmd ) )
+    if( n >= 1 ) then a.Push( a1 )
+    if( n >= 2 ) then a.Push( a2 )
+    if( n >= 3 ) then a.Push( a3 )
+    if( n >= 4 ) then a.Push( a4 )
+    if( n >= 5 ) then a.Push( a5 )
+    if( n >= 6 ) then a.Push( a6 )
+    return this.Exec( a, this.res )
+end function
+
+'' the first result of the last command, or ""
+#define FIRST_RESULT iif( this.res.Count( ) > 0, this.res[0], "" )
+
+'' ---------------------------------------------------------------- files
+
+function Database.CreateFile( byref file as const string ) as long
+    return this.Run( CMD_CREATEFILE, 1, file )
+end function
+
+function Database.DeleteFile( byref file as const string ) as long
+    return this.Run( CMD_DELETEFILE, 1, file )
+end function
+
+function Database.ListFiles( byref names as string ) as long
+    dim as long st = this.Run( CMD_LISTFILES, 0 )
+    names = FIRST_RESULT
+    return st
+end function
+
+function Database.Compact( byref file as const string ) as long
+    return this.Run( CMD_COMPACT, 1, file )
+end function
+
+'' ---------------------------------------------------------------- records
+
+function Database.Read( byref file as const string, byref id as const string, byref rec as string ) as long
+    dim as long st = this.Run( CMD_READ, 2, file, id )
+    rec = FIRST_RESULT
+    return st
+end function
+
+function Database.ReadU( byref file as const string, byref id as const string, byref rec as string, _
+                         byval waitMs as long ) as long
+    dim as long st = this.Run( CMD_READU, 3, file, id, str( waitMs ) )
+    rec = FIRST_RESULT
+    return st
+end function
+
+function Database.Write( byref file as const string, byref id as const string, byref rec as const string ) as long
+    return this.Run( CMD_WRITE, 3, file, id, rec )
+end function
+
+function Database.WriteU( byref file as const string, byref id as const string, byref rec as const string ) as long
+    return this.Run( CMD_WRITEU, 3, file, id, rec )
+end function
+
+function Database.DeleteRecord( byref file as const string, byref id as const string ) as long
+    return this.Run( CMD_DELETE, 2, file, id )
+end function
+
+function Database.Exists( byref file as const string, byref id as const string ) as long
+    return this.Run( CMD_EXISTS, 2, file, id )
+end function
+
+function Database.ReadV( byref file as const string, byref id as const string, byval fieldNum as long, byref value as string ) as long
+    dim as long st = this.Run( CMD_READV, 3, file, id, str( fieldNum ) )
+    value = FIRST_RESULT
+    return st
+end function
+
+function Database.WriteV( byref file as const string, byref id as const string, byval fieldNum as long, byref value as const string ) as long
+    return this.Run( CMD_WRITEV, 4, file, id, str( fieldNum ), value )
+end function
+
+function Database.SelectAll( byref file as const string, byref ids as string ) as long
+    dim as long st = this.Run( CMD_SELECT, 1, file )
+    ids = FIRST_RESULT
+    return st
+end function
+
+function Database.Count( byref file as const string, byref n as long ) as long
+    dim as long st = this.Run( CMD_COUNT, 1, file )
+    n = valint( FIRST_RESULT )
+    return st
+end function
+
+function Database.NextId( byref file as const string, byref id as string ) as long
+    dim as long st = this.Run( CMD_NEXTID, 1, file )
+    id = FIRST_RESULT
+    return st
+end function
+
+'' ---------------------------------------------------------------- locks
+
+function Database.Lock( byref file as const string, byref id as const string, byval waitMs as long ) as long
+    return this.Run( CMD_LOCK, 3, file, id, str( waitMs ) )
+end function
+
+function Database.Unlock( byref file as const string, byref id as const string ) as long
+    return this.Run( CMD_UNLOCK, 2, file, id )
+end function
+
+function Database.UnlockAll( ) as long
+    return this.Run( CMD_UNLOCKALL, 0 )
+end function
+
+'' ---------------------------------------------------------------- indexes
+
+function Database.CreateIndex( byref file as const string, byval fieldNum as long, byref conv as const string ) as long
+    return this.Run( CMD_CREATEINDEX, 3, file, str( fieldNum ), conv )
+end function
+
+function Database.DeleteIndex( byref file as const string, byval fieldNum as long ) as long
+    return this.Run( CMD_DELETEINDEX, 2, file, str( fieldNum ) )
+end function
+
+function Database.ListIndexes( byref file as const string, byref fields as string ) as long
+    dim as long st = this.Run( CMD_LISTINDEXES, 1, file )
+    fields = FIRST_RESULT
+    return st
+end function
+
+function Database.Find( byref file as const string, byval fieldNum as long, byref value as const string, byref ids as string ) as long
+    dim as long st = this.Run( CMD_FIND, 3, file, str( fieldNum ), value )
+    ids = FIRST_RESULT
+    return st
+end function
+
+'' ---------------------------------------------------------------- the dictionary
+
+function Database.DefineField( byref file as const string, byref fieldName as const string, byval fieldNum as long, _
+                               byref oconv as const string, byref iconv as const string, _
+                               byref description as const string ) as long
+    this.Forget( file )
+    return this.Run( CMD_DEFINEFIELD, 6, file, fieldName, str( fieldNum ), oconv, iconv, description )
+end function
+
+function Database.RemoveField( byref file as const string, byref fieldName as const string ) as long
+    this.Forget( file )
+    return this.Run( CMD_REMOVEFIELD, 2, file, fieldName )
+end function
+
+function Database.ListFields( byref file as const string, byref names as string ) as long
+    dim as long st = this.Run( CMD_LISTFIELDS, 1, file )
+    names = FIRST_RESULT
+    return st
+end function
+
+function Database.GetField( byref file as const string, byref fieldName as const string, byref fieldNum as long, _
+                            byref oconv as string, byref iconv as string, byref description as string ) as long
+    dim as long st = this.Run( CMD_GETFIELD, 2, file, fieldName )
+    dim as string info = FIRST_RESULT
+    fieldNum = valint( Part( info, FM, 1 ) )
+    oconv = Part( info, FM, 2 )
+    iconv = Part( info, FM, 3 )
+    description = Part( info, FM, 4 )
+    return st
+end function
+
+function Database.GetDictionary( byref file as const string, byref names as string, byref fields as string, _
+                                 byref oconvs as string, byref iconvs as string, byref descriptions as string ) as long
+    dim as long st = this.Run( CMD_GETDICT, 1, file )
+    dim as boolean got = ( st = MV_OK ) andalso ( this.res.Count( ) = 5 )
+    names = iif( got, this.res[0], "" )
+    fields = iif( got, this.res[1], "" )
+    oconvs = iif( got, this.res[2], "" )
+    iconvs = iif( got, this.res[3], "" )
+    descriptions = iif( got, this.res[4], "" )
+    return st
+end function
+
+'' Keeps each file's dictionary after its first use, so named access costs no extra round
+'' trip.  Changes this Database makes clear its copy; another session's changes are seen
+'' after CacheDictionary( TRUE ) again (which empties it) or a Reconnect.
+sub Database.CacheDictionary( byval yes as boolean )
+    this.cacheDict = yes
+    this.dictCache.Clear( )
+end sub
+
+sub Database.Forget( byref file as const string )
+    dim as string k = file
+    this.dictCache.Remove( k )
+end sub
+
+'' One field's number and conversions -- from the cache when it is on.
+function Database.DictInfo( byref file as const string, byref fieldName as const string, byref fieldNum as long, _
+                            byref oconv as string, byref iconv as string ) as long
+    if( this.cacheDict = FALSE ) then
+        dim as string d
+        return this.GetField( file, fieldName, fieldNum, oconv, iconv, d )
+    end if
+    dim as string k = file, packed
+    if( this.dictCache.TryGet( k, packed ) = FALSE ) then
+        dim as string n, f, o, i, d
+        dim as long st = this.GetDictionary( file, n, f, o, i, d )
+        if( st <> MV_OK ) then return st
+        packed = n & IM & f & IM & o & IM & i
+        this.dictCache.Put( k, packed )
+    end if
+    dim as string names = Part( packed, IM, 1 ), up = ucase( fieldName )
+    for j as long = 1 to DCount( names, FM )
+        if( ucase( Part( names, FM, j ) ) = up ) then
+            fieldNum = valint( Part( Part( packed, IM, 2 ), FM, j ) )
+            oconv = Part( Part( packed, IM, 3 ), FM, j )
+            iconv = Part( Part( packed, IM, 4 ), FM, j )
+            return this.Note( MV_OK, "" )
+        end if
+    next
+    return this.Note( MV_NOT_FOUND, "no field " & fieldName & " in the dictionary of " & file )
+end function
+
+function Database.FieldNo( byref file as const string, byref fieldName as const string ) as long
+    dim as long f
+    dim as string o, i
+    if( this.DictInfo( file, fieldName, f, o, i ) <> MV_OK ) then return 0
+    return f
+end function
+
+function Database.ReadNamed( byref file as const string, byref id as const string, byref fieldName as const string, _
+                             byref value as string, byval convert as boolean ) as long
+    value = ""
+    dim as long f
+    dim as string o, i
+    dim as long st = this.DictInfo( file, fieldName, f, o, i )
+    if( st <> MV_OK ) then return st
+    dim as string raw
+    st = this.ReadV( file, id, f, raw )
+    if( st <> MV_OK ) then return st
+    if( convert = FALSE ) then
+        value = raw
+        return MV_OK
+    end if
+    st = OConv( raw, o, value )
+    if( st <> MV_OK ) then return this.Note( st, "field " & fieldName & " of " & id & " does not convert with " & o )
+    return MV_OK
+end function
+
+function Database.WriteNamed( byref file as const string, byref id as const string, byref fieldName as const string, _
+                              byref value as const string, byval convert as boolean ) as long
+    dim as long f
+    dim as string o, i
+    dim as long st = this.DictInfo( file, fieldName, f, o, i )
+    if( st <> MV_OK ) then return st
+    dim as string internal = value
+    if( convert ) then
+        st = IConv( value, i, internal )
+        if( st <> MV_OK ) then return this.Note( st, "'" & value & "' does not convert with " & i & " for " & fieldName )
+    end if
+    return this.WriteV( file, id, f, internal )
+end function
+
+function Database.FindNamed( byref file as const string, byref fieldName as const string, byref value as const string, _
+                             byref ids as string, byval convert as boolean ) as long
+    ids = ""
+    dim as long f
+    dim as string o, i
+    dim as long st = this.DictInfo( file, fieldName, f, o, i )
+    if( st <> MV_OK ) then return st
+    dim as string internal = value
+    if( convert ) then
+        st = IConv( value, i, internal )
+        if( st <> MV_OK ) then return this.Note( st, "'" & value & "' does not convert with " & i & " for " & fieldName )
+    end if
+    return this.Find( file, f, internal, ids )
+end function
+
+'' ---------------------------------------------------------------- files: settings
+
+function Database.SetFileSync( byref file as const string, byval mode as long ) as long
+    return this.Run( CMD_SETFILESYNC, 2, file, str( mode ) )
+end function
+
+function Database.SetLimits( byref file as const string, byval maxBytes as long, byval maxRecords as long ) as long
+    return this.Run( CMD_SETLIMITS, 3, file, str( maxBytes ), str( maxRecords ) )
+end function
+
+'' info: 1 records  2 bytes on disk  3 live bytes  4 sync mode  5 record size limit
+''       6 record count limit  7 indexed fields (VM between)  8 their conversions (VM between)
+function Database.FileInfo( byref file as const string, byref info as string ) as long
+    dim as long st = this.Run( CMD_FILEINFO, 1, file )
+    info = FIRST_RESULT
+    return st
+end function
+
+'' ---------------------------------------------------------------- records: more ways
+
+function Database.ReadArray( byref file as const string, byref id as const string, fields as Array( of string ) ) as long
+    fields.Clear( )
+    dim as string rec
+    dim as long st = this.Read( file, id, rec )
+    if( st <> MV_OK ) then return st
+    dim as long n = DCount( rec, FM )
+    for i as long = 1 to n
+        fields.Push( Part( rec, FM, i ) )
+    next
+    return MV_OK
+end function
+
+function Database.WriteArray( byref file as const string, byref id as const string, fields as Array( of string ) ) as long
+    dim as string rec = ""
+    for i as long = 0 to fields.Count( ) - 1
+        rec &= iif( i > 0, FM, "" ) & fields[i]
+    next
+    return this.Write( file, id, rec )
+end function
+
+'' recs(i) is the record of the i-th id ("" when there is none; those ids are in missing).
+'' MV_OK when all were there, MV_NOT_FOUND when some were not.
+function Database.ReadMany( byref file as const string, byref ids as const string, recs as Array( of string ), _
+                            byref missing as string ) as long
+    recs.Clear( )
+    missing = ""
+    dim as Array( of string ) idl
+    SplitParts( ids, FM, idl )
+    dim as long st = this.Run( CMD_READMANY, 2, file, PackList( idl ) )
+    if( ( ( st = MV_OK ) orelse ( st = MV_NOT_FOUND ) ) andalso ( this.res.Count( ) = 2 ) ) then
+        dim as string found = this.res[1]
+        discard UnpackList( this.res[0], recs )
+        for i as long = 1 to len( found )
+            if( asc( found, i ) = 48 ) then missing &= iif( len( missing ) > 0, FM, "" ) & idl[i - 1]
+        next
+    end if
+    return st
+end function
+
+'' recs(i) is written as the i-th id, all of them or none.  Each releases this session's lock.
+function Database.WriteMany( byref file as const string, byref ids as const string, recs as Array( of string ) ) as long
+    dim as Array( of string ) idl
+    SplitParts( ids, FM, idl )
+    return this.Run( CMD_WRITEMANY, 3, file, PackList( idl ), PackList( recs ) )
+end function
+
+function Database.ReadStamp( byref file as const string, byref id as const string, byref rec as string, byref stamp as string ) as long
+    dim as long st = this.Run( CMD_READSTAMP, 2, file, id )
+    rec = FIRST_RESULT
+    stamp = iif( this.res.Count( ) > 1, this.res[1], "0" )
+    return st
+end function
+
+function Database.WriteIf( byref file as const string, byref id as const string, byref rec as const string, _
+                           byref stamp as const string ) as long
+    return this.Run( CMD_WRITEIF, 4, file, id, rec, stamp )
+end function
+
+function Database.SelectPage( byref file as const string, byref after as const string, byval n as long, byref ids as string ) as long
+    dim as long st = this.Run( CMD_SELECTPAGE, 3, file, after, str( n ) )
+    ids = FIRST_RESULT
+    return st
+end function
+
+function Database.NextSeq( byref seqName as const string, byref value as string ) as long
+    dim as long st = this.Run( CMD_NEXTSEQ, 1, seqName )
+    value = FIRST_RESULT
+    return st
+end function
+
+function Database.SetSeq( byref seqName as const string, byref value as const string ) as long
+    return this.Run( CMD_SETSEQ, 2, seqName, value )
+end function
+
+'' ---------------------------------------------------------------- transactions
+
+function Database.BeginTransaction( ) as long
+    return this.Run( CMD_BEGIN, 0 )
+end function
+
+function Database.Commit( ) as long
+    return this.Run( CMD_COMMIT, 0 )
+end function
+
+function Database.Rollback( ) as long
+    return this.Run( CMD_ROLLBACK, 0 )
+end function
+
+function Database.InTransaction( ) as boolean
+    if( this.Run( CMD_INTXN, 0 ) <> MV_OK ) then return FALSE
+    return ( FIRST_RESULT = "1" )
+end function
+
+'' ---------------------------------------------------------------- more locks
+
+function Database.LockShared( byref file as const string, byref id as const string, byval waitMs as long ) as long
+    return this.Run( CMD_LOCKSHARED, 3, file, id, str( waitMs ) )
+end function
+
+function Database.LockFile( byref file as const string, byval waitMs as long ) as long
+    return this.Run( CMD_LOCKFILE, 2, file, str( waitMs ) )
+end function
+
+function Database.UnlockFile( byref file as const string ) as long
+    return this.Run( CMD_UNLOCKFILE, 1, file )
+end function
+
+'' ---------------------------------------------------------------- more indexes
+
+function Database.IndexConversion( byref file as const string, byval fieldNum as long, byref conv as string ) as long
+    conv = ""
+    dim as long st = this.Run( CMD_LISTINDEXES, 1, file )
+    if( st <> MV_OK ) then return st
+    dim as string fields = FIRST_RESULT, convs = iif( this.res.Count( ) > 1, this.res[1], "" )
+    for i as long = 1 to DCount( fields, FM )
+        if( valint( Part( fields, FM, i ) ) = fieldNum ) then
+            conv = Part( convs, FM, i )
+            return MV_OK
+        end if
+    next
+    return this.Note( MV_NO_INDEX, "field " & fieldNum & " of " & file & " has no index" )
+end function
+
+function Database.FindRange( byref file as const string, byval fieldNum as long, byref lo as const string, _
+                             byref hi as const string, byref ids as string ) as long
+    dim as long st = this.Run( CMD_FINDRANGE, 4, file, str( fieldNum ), lo, hi )
+    ids = FIRST_RESULT
+    return st
+end function
+
+function Database.FindPrefix( byref file as const string, byval fieldNum as long, byref prefix as const string, byref ids as string ) as long
+    dim as long st = this.Run( CMD_FINDPREFIX, 3, file, str( fieldNum ), prefix )
+    ids = FIRST_RESULT
+    return st
+end function
+
+'' ---------------------------------------------------------------- changes and operations
+
+function Database.Watch( byref file as const string ) as long
+    return this.Run( CMD_WATCH, 1, file )
+end function
+
+function Database.Unwatch( byref file as const string ) as long
+    return this.Run( CMD_UNWATCH, 1, file )
+end function
+
+'' changes: what other sessions wrote since the last call, FM between them, each
+'' file VM id VM "W" or "D" -- or "" if nothing came within waitMs.  "*" VM "*" VM "OVERFLOW"
+'' means too much changed to list: look at everything again.
+function Database.WaitChange( byval waitMs as long, byref changes as string ) as long
+    dim as long st = this.Run( CMD_WAITCHANGE, 1, str( waitMs ) )
+    changes = FIRST_RESULT
+    return st
+end function
+
+'' info: 1 version  2 sessions  3 commands run  4 records locked  5 records share-locked
+''       6 files locked  7 open transactions  8 watching sessions  9 seconds up
+''       10 open files  11 their records  12 their bytes on disk  13 their live bytes (VM between)
+function Database.Stats( byref info as string ) as long
+    dim as long st = this.Run( CMD_STATS, 0 )
+    info = FIRST_RESULT
+    return st
+end function
+
+'' Copies the database, consistent across files, into folder (a new one, on the machine the
+'' database is on).  Writes wait while it copies.
+function Database.Backup( byref folder as const string ) as long
+    return this.Run( CMD_BACKUP, 1, folder )
+end function
+
+function Database.SetAudit( byref file as const string ) as long
+    return this.Run( CMD_SETAUDIT, 1, file )
+end function
+
+function Database.GetAudit( byref file as string ) as long
+    dim as long st = this.Run( CMD_GETAUDIT, 0 )
+    file = FIRST_RESULT
+    return st
+end function
+
+'' ---------------------------------------------------------------- extensions
+
+'' Runs an extension command on the server, as this session: one built into the server program,
+'' or a Lua script's (mvmini-server --lua-dir).  args is usually a dynamic array (FM between the
+'' arguments); MV_NO_EXTENSION when the server has no such command.
+function Database.CallExtension( byref command as const string, byref args as const string, byref result as string ) as long
+    dim as long st = this.Run( CMD_CALL, 2, command, args )
+    result = FIRST_RESULT
+    return st
+end function
+
+'' The server's extension commands, FM between them.
+function Database.ListExtensions( byref names as string ) as long
+    dim as long st = this.Run( CMD_LISTEXT, 0 )
+    names = FIRST_RESULT
+    return st
+end function

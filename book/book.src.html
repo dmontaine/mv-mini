@@ -1,0 +1,1223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Using the MV Mini System</title>
+<style>
+@page {
+  size: Letter;
+  margin: 0.85in 0.9in 0.9in 0.9in;
+  @bottom-center { content: counter(page); font: 9pt "DejaVu Sans", sans-serif; color: #666; }
+}
+@page :first { @bottom-center { content: none; } }
+html { font-family: "DejaVu Serif", "Liberation Serif", "Noto Serif CJK JP", serif; font-size: 10.5pt; line-height: 1.45; color: #1a1a1a; }
+body { margin: 0; }
+h1, h2, h3, .cover, th, .toc, .note b, .sidebar b { font-family: "DejaVu Sans", "Liberation Sans", "Noto Sans CJK JP", sans-serif; }
+h1 { font-size: 21pt; margin: 0 0 0.9em; padding-bottom: 0.25em; border-bottom: 2px solid #234e70; color: #234e70; break-before: page; }
+h1 .num { color: #8aa4bb; font-weight: normal; margin-right: 0.35em; }
+h2 { font-size: 13.5pt; margin: 1.5em 0 0.5em; color: #234e70; break-after: avoid; }
+h3 { font-size: 11pt; margin: 1.2em 0 0.4em; break-after: avoid; }
+p { margin: 0 0 0.7em; orphans: 3; widows: 3; }
+code, pre { font-family: "DejaVu Sans Mono", "Liberation Mono", "Noto Sans CJK JP", monospace; }
+code { font-size: 0.88em; background: #f1f4f7; padding: 0.05em 0.25em; border-radius: 2px; }
+pre { font-size: 8.3pt; line-height: 1.35; padding: 0.6em 0.8em; margin: 0.4em 0 1em; white-space: pre-wrap; word-break: break-word; border-radius: 3px; }
+pre.code { background: #f5f7f9; border-left: 3px solid #234e70; }
+pre.out  { background: #fbfaf5; border-left: 3px solid #b8a85a; }
+pre code { background: none; padding: 0; font-size: 1em; }
+.cap { font-family: "DejaVu Sans", sans-serif; font-size: 8pt; color: #666; margin: -0.6em 0 1em; }
+table { border-collapse: collapse; width: 100%; margin: 0.4em 0 1.1em; font-size: 9.3pt; break-inside: auto; }
+tr { break-inside: avoid; }
+th { text-align: left; background: #e6edf3; font-size: 8.8pt; }
+th, td { border: 1px solid #c9d3dc; padding: 0.25em 0.45em; vertical-align: top; }
+td code { white-space: nowrap; }
+ul, ol { margin: 0 0 0.8em; padding-left: 1.4em; }
+li { margin-bottom: 0.25em; }
+.note, .sidebar { border: 1px solid #c9d3dc; background: #f5f8fb; padding: 0.55em 0.8em; margin: 0.6em 0 1em; break-inside: avoid; border-radius: 3px; }
+.sidebar { background: #fbfaf2; border-color: #ddd3a8; }
+.cover { height: 9in; display: flex; flex-direction: column; justify-content: center; }
+.cover .t1 { font-size: 34pt; font-weight: bold; color: #234e70; line-height: 1.1; }
+.cover .t2 { font-size: 14pt; color: #4b6b86; margin-top: 0.6em; }
+.cover .marks { font-family: "DejaVu Sans Mono", monospace; font-size: 12pt; color: #8aa4bb; margin: 2.2em 0; }
+.cover .t3 { font-size: 10pt; color: #555; }
+.toc { break-before: page; }
+.toc h2 { font-size: 16pt; margin-top: 0; }
+.toc ol { list-style: none; padding: 0; font-size: 10.5pt; }
+.toc li { margin: 0.3em 0; }
+.toc a { color: #1a1a1a; text-decoration: none; }
+.toc .n { display: inline-block; width: 2.2em; color: #8aa4bb; }
+.toc ul { list-style: none; padding-left: 2.2em; font-size: 9pt; color: #555; margin: 0.1em 0 0.4em; }
+.toc ul li { display: inline; margin: 0; }
+.toc ul li + li:before { content: " · "; }
+a { color: #234e70; }
+.small { font-size: 9pt; }
+</style>
+</head>
+<body>
+
+<section class="cover">
+  <div class="t1">Using the<br>MV Mini System</div>
+  <div class="t2">A very small multivalue database, in Free Pascal</div>
+  <div class="marks">Ada^London]Paris^555-1\home]555-2\work</div>
+  <div class="t3">Version <!--VERSION--> · December 2026<br>
+  Covers the MV Mini units, <code>mvmini-server</code>, extensions, hooks, the example programs and the clients</div>
+  <div class="t3" style="margin-top:2.5em; font-size:9pt">© 2026 Donald Montaine. This book is licensed under the Creative Commons Attribution-ShareAlike 4.0 International License (CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/). The software it describes, including the program code shown in it, is under the BSD 2-Clause License (LICENSE in the MV Mini sources).</div>
+</section>
+
+<nav class="toc">
+<h2>Contents</h2>
+<ol>
+<li><a href="#ch1"><span class="n">1</span>What MV Mini is</a></li>
+<li><a href="#ch2"><span class="n">2</span>Installing and building</a></li>
+<li><a href="#ch3"><span class="n">3</span>A first program</a></li>
+<li><a href="#ch4"><span class="n">4</span>Records are dynamic arrays</a>
+  <ul><li>the marks</li><li>Extract, Replace, MvInsert, Remove</li><li>TMvRecord</li><li>associated values</li><li>columns</li></ul></li>
+<li><a href="#ch5"><span class="n">5</span>Files and records</a>
+  <ul><li>status codes</li><li>ids and sequences</li><li>reading and writing, many at once</li><li>listing, paging, sorting, filtering</li></ul></li>
+<li><a href="#ch6"><span class="n">6</span>Locks</a>
+  <ul><li>the update pattern</li><li>waiting</li><li>new records</li><li>deadlock</li><li>shared and file locks</li><li>optimistic writes</li></ul></li>
+<li><a href="#ch7"><span class="n">7</span>Transactions</a></li>
+<li><a href="#ch8"><span class="n">8</span>Indexes</a>
+  <ul><li>exact, numeric, through a conversion</li><li>ranges and prefixes</li></ul></li>
+<li><a href="#ch9"><span class="n">9</span>The dictionary and conversions</a>
+  <ul><li>building and maintaining it</li><li>conversion codes</li></ul></li>
+<li><a href="#ch10"><span class="n">10</span>The service</a>
+  <ul><li>tokens</li><li>Unix sockets</li><li>TLS</li><li>systemd</li><li>a service in your own program</li></ul></li>
+<li><a href="#ch11"><span class="n">11</span>Behind nginx</a>
+  <ul><li>TLS for the binary protocol</li><li>the HTTP/JSON gateway</li><li>who gets in</li><li>limits</li><li>several databases, Unix sockets, systemd</li></ul></li>
+<li><a href="#ch12"><span class="n">12</span>Watching for changes</a></li>
+<li><a href="#ch13"><span class="n">13</span>Extensions and hooks</a>
+  <ul><li>ORDERS.POST, ACCOUNTS.TRANSFER, SEARCH</li><li>a server with them built in</li><li>commands in Lua</li><li>write hooks</li></ul></li>
+<li><a href="#ch14"><span class="n">14</span>The example programs</a>
+  <ul><li>hello, marks, dates, dump, counter</li><li>library</li><li>mvcsv, mvdict</li><li>mvbank, bench</li><li>a Lazarus browser</li></ul></li>
+<li><a href="#ch15"><span class="n">15</span>Clients in other languages</a>
+  <ul><li>Python</li><li>Lua, and behind nginx</li><li>tiko</li></ul></li>
+<li><a href="#ch16"><span class="n">16</span>Storage, safety and operations</a></li>
+<li><a href="#ch17"><span class="n">17</span>Reference</a>
+  <ul><li>TMvDatabase</li><li>the units' functions</li><li>status codes</li><li>limits</li></ul></li>
+<li><a href="#apA"><span class="n">A</span>The wire protocol</a></li>
+<li><a href="#apB"><span class="n">B</span>The files on disk</a></li>
+<li><a href="#apC"><span class="n">C</span>The C library</a></li>
+</ol>
+</nav>
+
+<!-- ================================================================== 1 -->
+<h1 id="ch1"><span class="num">1</span>What MV Mini is</h1>
+
+<p>MV Mini is a <b>multivalue database</b> in the tradition of Pick, UniVerse, D3 and jBASE, cut down to what a program needs from a data store. It is written in Free Pascal, and a Pascal program uses it through one class, <code>TMvDatabase</code>, in the unit <code>MvMini</code>. Programs in Python, Lua and tiko reach it through its server (chapter 15).</p>
+
+<p>It is a <b>data provider</b> and nothing more:</p>
+<ul>
+<li>There is no command shell, no TCL, no query language (no LIST, SORT or SELECT sentences) and no embedded BASIC.</li>
+<li>Every bit of logic lives in your program. Your program asks MV Mini for records and gives records back.</li>
+<li>Everything MV Mini does is in the API: files, records, locks, transactions, indexes, an optional dictionary and conversions, change notification, and the operations an administrator needs (statistics, an audit trail, online backup).</li>
+</ul>
+
+<h2>Two ways to use it</h2>
+<table>
+<tr><th>Mode</th><th>Like</th><th>How</th><th>For</th></tr>
+<tr><td>Embedded</td><td>SQLite</td><td><code>Db := TMvEmbeddedDb.Create;</code><br><code>Db.Open('./data')</code></td><td>one program owns the database folder; one user</td></tr>
+<tr><td>Service</td><td>PostgreSQL, MySQL</td><td><code>Db := TMvDatabase.Create;</code><br><code>Db.ConnectTo('127.0.0.1:7171', Token)</code><br><code>Db.ConnectTo('unix:/run/mvmini.sock')</code></td><td>any number of programs and users through <code>mvmini-server</code>, over TCP or a Unix socket</td></tr>
+</table>
+<p>The two modes have the same calls and give the same results: <code>TMvEmbeddedDb</code> is a <code>TMvDatabase</code> with <code>Open</code> added. That isn't luck: every call becomes a <i>command</i>, and one dispatcher runs every command. In embedded mode the dispatcher runs inside your program; in service mode the server runs it. A program written embedded becomes a multi-user client by changing its <code>Open</code> to <code>ConnectTo</code>, and the example programs take either from the command line (chapter 3).</p>
+
+<h2>The multivalue model in one page</h2>
+<p>A database holds <b>files</b>. A file holds <b>records</b>, each found by its <b>id</b> (the "item id" or "key"). A record is a single string, a <b>dynamic array</b>, divided by marks:</p>
+<ul>
+<li>into <b>fields</b> (attributes) by the field mark;</li>
+<li>a field into <b>values</b> by the value mark;</li>
+<li>a value into <b>subvalues</b> by the subvalue mark.</li>
+</ul>
+<p>Nothing declares the shape in advance. Field 3 holds one phone number or five, and field 9 can be added tomorrow without changing anything else. Several multivalued fields can run in parallel: value <i>n</i> of each belongs together, like the columns of a small table inside the record. These are <b>associated</b> fields.</p>
+<p>That is what a multivalue database is good at: an order and its lines in one record, read and written in one call and locked with one lock.</p>
+
+<h2>What is in the box</h2>
+<table>
+<tr><th>Part</th><th>What it is</th></tr>
+<tr><td><code>mvmini/</code></td><td>the units: <code>MvMini</code> (the API, the client and the record functions), <code>MvEmbedded</code> (embedded mode and a service in your own program), and the engine, store, dispatcher and server behind them; <code>mvmini_client.lpk</code> for Lazarus</td></tr>
+<tr><td><code>bin/mvmini-server</code></td><td>the multi-user service</td></tr>
+<tr><td><code>bin/custom-server</code></td><td>the same, with the example extensions and write hook built in (chapter 13)</td></tr>
+<tr><td><code>programs/</code></td><td>small programs, four larger ones and a benchmark (chapter 14)</td></tr>
+<tr><td><code>examples/</code>, <code>extensions/</code></td><td>an embedded example; three extension units and a write hook, and <code>ACCOUNTS.TRANSFER</code> in Lua</td></tr>
+<tr><td><code>lazarus/mvbrowser/</code></td><td>a Lazarus program that browses and edits records</td></tr>
+<tr><td><code>tests/</code></td><td>the self-test and the client test</td></tr>
+<tr><td><code>service/</code></td><td>systemd units: one server, or one server per database folder</td></tr>
+<tr><td><code>clients/python/</code></td><td>a Python client, and the example programs in Python</td></tr>
+<tr><td><code>clients/lua/</code></td><td>a Lua client, the server side of Lua commands, and an HTTP/JSON gateway for nginx</td></tr>
+<tr><td><code>clients/tiko/</code></td><td>a tiko client, and the example programs in tiko</td></tr>
+<tr><td><code>build.sh</code>, <code>install.sh</code>, <code>uninstall.sh</code></td><td>build from source; install; uninstall</td></tr>
+</table>
+
+<h2>What MV Mini deliberately leaves out</h2>
+<p>Every one of these was left out on purpose. Each would make MV Mini heavier, and each is better done in your program or by a tool built for it:</p>
+<ul>
+<li>a query language;</li>
+<li>a report writer;</li>
+<li>virtual (computed) dictionary fields;</li>
+<li>triggers written in a scripting language (write hooks exist, but they are compiled Pascal: chapter 13);</li>
+<li>users and permissions inside the database (the service has a token and an optional admin token, and a Unix socket admits the users you name; the operating system does the rest);</li>
+<li>replication and read-only replicas (an online backup, taken as often as you like, covers most of what a reporting copy is for).</li>
+</ul>
+<p>What it does have beyond the basics was chosen because it is <i>cheap</i>: each feature is a few dozen to a few hundred lines, and each either saves every client programmer the same repeated work, or does something only the data provider can do well.</p>
+
+<!-- ================================================================== 2 -->
+<h1 id="ch2"><span class="num">2</span>Installing and building</h1>
+
+<h2>What you need</h2>
+<ul>
+<li><b>Linux.</b> The release's prebuilt programs are for linux x86-64 and need only the C library. The sources build wherever Free Pascal does.</li>
+<li><b>Free Pascal 3.2</b> to build from source or to compile your own programs: <code>sudo apt install fpc</code>.</li>
+<li><b>Lazarus</b>, only for the browser and for GUI programs: <code>sudo apt install lazarus</code>.</li>
+<li><b>OpenSSL 3</b> (<code>libssl.so.3</code>, on any current Linux) for TLS, and <b>Lua 5.4</b> (<code>liblua5.4.so.0</code>) for Lua commands. Each is loaded when it is first needed, so a program that never uses TLS or Lua never needs them.</li>
+</ul>
+
+<h2>From the release zip</h2>
+<pre class="code">unzip mvmini-<!--VERSION-->.zip
+cd mvmini-<!--VERSION-->
+./install.sh</pre>
+<p><code>install.sh</code> installs the server, the programs, the Pascal units and the clients:</p>
+<ul>
+<li><b>The server and the programs</b> go into <code>~/.local/bin</code> (<code>--prefix DIR</code>): <code>mvmini-server</code>, <code>mvmini-custom-server</code>, <code>mvcsv</code>, <code>mvdict</code>, <code>mvbank</code>, and the others as <code>mvmini-hello</code>, <code>mvmini-library</code>, <code>mvmini-dump</code> and so on; <code>mvmini-browser</code> too, when it was built.</li>
+<li><b>The Pascal units</b>, with the Lazarus package and the example sources, go into <code>~/.local/lib/mvmini-pascal</code> (<code>--pascal-dir</code>).</li>
+<li><b>The clients:</b> the Python client and its programs (<code>mvmini-py-NAME</code>), the Lua client with the files <code>mvmini-server --lua-dir</code> needs, and, when a tiko toolchain is found, the tiko client as <code>vendor/mvmini</code> and its programs (<code>mvmini-tiko-NAME</code>).</li>
+<li><b>Then it runs the tests</b> (chapter 2's last section).</li>
+</ul>
+<p>When <code>bin/</code> has no programs, or with <code>--build</code>, it builds them first with <code>build.sh</code>. <code>./install.sh --help</code> lists its options: where each part goes, and how to leave a part out. It asks for nothing, needs no root, and lists everything it installs in <code>~/.local/share/mvmini/install-manifest</code>.</p>
+
+<h2>Uninstalling</h2>
+<pre class="code">./uninstall.sh --dry-run      # what it would remove
+./uninstall.sh</pre>
+<p><code>uninstall.sh</code> removes everything on that list. It removes only what <code>install.sh</code> made, never a folder of data.</p>
+
+<h2>Building from source</h2>
+<pre class="code">./build.sh            # the server, custom-server, the programs, the tests, and the browser, into bin/
+./build.sh test       # the same, then the tests</pre>
+<p><code>build.sh</code> compiles each program with <code>fpc -O2</code>, with its units in <code>bin/units</code>. The Lazarus browser is built when <code>lazbuild</code> is there, and skipped when it isn't.</p>
+
+<h2>Using the units in your own program</h2>
+<p>A program needs only the folder that holds the units on its unit path:</p>
+<pre class="code">fpc -O2 -Fu$HOME/.local/lib/mvmini-pascal/mvmini myprog.pas      # after install.sh
+fpc -O2 -Fu/path/to/MV-Mini/mvmini myprog.pas                     # from the source tree</pre>
+<ul>
+<li><b>A client</b> needs <code>uses MvMini;</code>.</li>
+<li><b>An embedded program</b>, or one that runs a service, adds <code>MvEmbedded</code>. It has threads, so on Unix put <code>cthreads</code> first in its <code>uses</code>. A server does well to put <code>cmem</code> after it: the C library's memory manager shares its heap between threads, where FPC's own gives each idle connection about 110 KB of its own.</li>
+<li><b>A program with several threads</b> gives each thread its own <code>TMvDatabase</code>, and puts <code>cthreads</code> first as well.</li>
+</ul>
+<p><b>In Lazarus,</b> open <code>mvmini/mvmini_client.lpk</code> (in the source tree, or in the folder <code>install.sh</code> made) once (Package, Open Package File) and add it to a project (Project Inspector, Add, New Requirement, <code>mvmini_client</code>). Then <code>uses MvMini;</code> works. The package holds every unit, so <code>uses MvEmbedded;</code> works too, for a folder opened in the program itself (a Lazarus project already puts <code>cthreads</code> first in its uses on Unix, which embedded mode needs).</p>
+
+<h2>Testing</h2>
+<ul>
+<li><code>bin/selftest</code> tests the units in its own process: the record functions and conversions, the embedded database, a service run in-process (sessions, locks, tokens, Unix sockets, TLS, the limits), transactions and the journal, hooks, extensions and Lua.</li>
+<li><code>bin/test_mvmini</code> starts <code>bin/mvmini-server</code> on TCP, on a Unix socket and with TLS, and tests the client against it.</li>
+<li><code>clients/python</code>, <code>clients/lua</code> and <code>clients/tiko</code> have their own tests, against the real server.</li>
+</ul>
+<p>The TLS tests need <code>openssl</code> to make a throwaway certificate, and the Lua tests need Lua 5.4; each set is skipped without them.</p>
+
+<!-- ================================================================== 3 -->
+<h1 id="ch3"><span class="num">3</span>A first program</h1>
+<p><code>programs/hello.pas</code> is the whole cycle: it opens a database, makes a file, writes three records and reads them back.</p>
+<pre class="code"><!--INCLUDE programs/hello.pas--></pre>
+<pre class="out"><!--INCLUDE out/hello.txt--></pre>
+<p>Things to notice:</p>
+<ul>
+<li><b>Every call returns a status.</b> <code>MV_OK</code> (0) is success. <code>Db.LastError</code> says what went wrong in words, and <code>Db.LastStatus</code> repeats the number. Nothing raises an exception.</li>
+<li><b>Expected failures can be ignored.</b> <code>CreateFile</code> answers <code>MV_FILE_EXISTS</code> on the second run, and that's fine: Pascal lets a program leave a function's result unused.</li>
+<li><b>A record is built with ordinary string concatenation</b> and the mark constants <code>FM</code> and <code>VM</code>.</li>
+<li><b>Text is UTF-8 throughout.</b> Japanese and German go in and come out unchanged. A string's <code>Length</code> counts bytes; <code>CharCount</code> counts characters.</li>
+<li><b><code>SelectAll</code> gives every id in a stable order.</b> The ids come back with a field mark between them, so the list is itself a dynamic array.</li>
+<li><b>The database is a folder</b>, <code>./hello-data</code>. Delete the folder and the database is gone.</li>
+</ul>
+
+<h2>Folder or server: WHERE</h2>
+<p>hello opens what its first argument names, through <code>OpenWhereEnv</code> in <code>MvEmbedded</code>. The example programs all do the same, so one argument, <code>WHERE</code>, says where the database is:</p>
+<table>
+<tr><th>WHERE</th><th>Opens</th></tr>
+<tr><td><code>./data</code>, <code>/srv/mv</code>, <code>data</code></td><td>a folder, embedded, in this program</td></tr>
+<tr><td><code>127.0.0.1:7171</code>, <code>dbhost:7171</code>, <code>[::1]:7171</code></td><td>a server over TCP, with the token from <code>$MVMINI_TOKEN</code></td></tr>
+<tr><td><code>tls:dbhost:7171</code></td><td>the same with TLS; extra certificates to trust from <code>$MVMINI_TLS_CA</code></td></tr>
+<tr><td><code>unix:/run/mvmini/mvmini.sock</code></td><td>a server's Unix socket: no token</td></tr>
+</table>
+<p>A WHERE with a colon and no slash is a server; everything else is a folder (so a folder whose name holds a colon is written <code>./a:b</code>). With no WHERE a program uses <code>$MVMINI_WHERE</code>, then its own default. So the same hello, run against a server, is:</p>
+<pre class="code">mvmini-server ./served-data &amp;                  # prints where it put its token
+export MVMINI_TOKEN=$(cat served-data/server.token)
+bin/hello 127.0.0.1:7171</pre>
+<p>In your own program, <code>OpenWhere( Where, Token, Db )</code> does the same, with the token given; the <code>TMvDatabase</code> it makes is yours to free. Or say which you mean:</p>
+<pre class="code">Db := TMvEmbeddedDb.Create;    Db.Open('./data');                                   { embedded }
+Db := TMvDatabase.Create;      Db.ConnectTo('127.0.0.1:7171', Token);               { a server }
+Db := TMvDatabase.Create;      Db.ConnectEnv;                     { as the tools: $MVMINI_WHERE ... }</pre>
+
+<h2>A little more</h2>
+<p><code>examples/embedded.pas</code> goes one step further: a dictionary with conversions, a named field, an index on a multivalued field, and an update under a lock. Each of these has a chapter of its own below.</p>
+<pre class="code"><!--INCLUDE examples/embedded.pas--></pre>
+
+<!-- ================================================================== 4 -->
+<h1 id="ch4"><span class="num">4</span>Records are dynamic arrays</h1>
+
+<h2>The marks</h2>
+<table>
+<tr><th>Constant</th><th>Byte</th><th>Separates</th><th>Shown in this book as</th></tr>
+<tr><td><code>FM</code></td><td>0x1D</td><td>fields (attribute mark)</td><td><code>^</code></td></tr>
+<tr><td><code>VM</code></td><td>0x1E</td><td>values</td><td><code>]</code></td></tr>
+<tr><td><code>SVM</code></td><td>0x1F</td><td>subvalues</td><td><code>\</code></td></tr>
+<tr><td><code>TM</code></td><td>0x1A</td><td>text inside a subvalue</td><td><code>{</code></td></tr>
+<tr><td><code>IM</code></td><td>0x1C</td><td>records in a list</td><td><code>_</code></td></tr>
+</table>
+<p>The classic marks were bytes 252–255. In UTF-8 those bytes can't appear by themselves, so MV Mini uses ASCII control characters instead, the same ones WebMV/TFMD uses. They can never occur inside a UTF-8 character, so splitting a record at a mark can never cut a character in half.</p>
+<p><code>ShowMarks(Text)</code> returns the text with the marks replaced by the visible characters above. It's for printing while you debug.</p>
+
+<h2>The functions</h2>
+<p>All of these are plain functions on strings, in <code>MvMini</code>: none of them touches the database. Positions count from 1. In <code>Extract</code> a value or subvalue position of 0 means "the whole field" or "the whole value". In <code>Replace</code> and <code>MvInsert</code>, -1 means "append".</p>
+<table>
+<tr><th>Call</th><th>Returns</th></tr>
+<tr><td><code>Extract(Rec, F [, V [, S]])</code></td><td>field <i>F</i>, or value <i>V</i> of it, or subvalue <i>S</i> of that (the <code>&lt;f,v,s&gt;</code> of BASIC)</td></tr>
+<tr><td><code>Replace(Rec, F, V, S, New)</code></td><td>the record with that part replaced; missing marks are added</td></tr>
+<tr><td><code>MvInsert(Rec, F, V, S, New)</code></td><td>the record with a new part inserted before position <i>V</i> (or <i>S</i>). Pascal's own <code>Insert</code> has the plain name</td></tr>
+<tr><td><code>Remove(Rec, F [, V [, S]])</code></td><td>the record without that part (the DELETE function of BASIC)</td></tr>
+<tr><td><code>DCount(Text, Mark)</code></td><td>how many parts the mark divides the text into; 0 for <code>''</code></td></tr>
+<tr><td><code>Locate(Needle, Rec, F, V, Pos)</code></td><td><code>True</code> and its position if found among the values of field <i>F</i> (or the subvalues of value <i>V</i>); otherwise <code>False</code>, and <i>Pos</i> is where it would be appended</td></tr>
+<tr><td><code>Part(Text, Delim, N)</code></td><td>the <i>N</i>th part of text split by any delimiter (FIELD() in BASIC)</td></tr>
+<tr><td><code>SplitMarks(Text [, Mark])</code>, <code>Join(Parts [, Mark])</code></td><td>a <code>TStringArray</code> of the parts, and back: <code>Join(['Ann', 'Paris'])</code>. The mark is <code>FM</code> unless you give another</td></tr>
+<tr><td><code>CharCount(Text)</code>, <code>PadText(Text, N)</code></td><td>characters, not bytes; padding or cutting to <i>N</i> characters for columns</td></tr>
+<tr><td><code>Columns(Cells, Widths [, Gap])</code></td><td>one line of a table: cells (FM between) each fitted to its width in characters; <code>'20,-8'</code>: a negative width aligns right</td></tr>
+</table>
+<p>The <code>marks</code> program runs each of them on one record:</p>
+<pre class="out"><!--INCLUDE out/marks.txt--></pre>
+
+<h2>TMvRecord</h2>
+<p>The functions above take and return the whole record. <code>TMvRecord</code> wraps one record so the code reads like the data (<code>Record</code> is a reserved word in Pascal, hence the name):</p>
+<pre class="code">R := MvRecord(Rec);
+WriteLn(R.F(1), ' ', R.V(3, 2), ' ', R.Values(3));   { field 1; value 2 of field 3; how many values }
+R.Append(3, '555-0199');                             { a new value at the end of field 3 }
+R.SetV(2, 1, 'Zürich');
+P := R.Find(3, '555-1111');
+if P &gt; 0 then R.RemoveV(3, P);
+Db.Write('CUSTOMERS', Id, R.Text);                   { .Text is the dynamic array itself }</pre>
+<p>It also has <code>SV</code>, <code>SetF</code>, <code>SetSV</code>, <code>InsertV</code>, <code>RemoveF</code>, <code>Fields</code> and <code>Subvalues</code>. If you'd rather work with an array, <code>Db.ReadArray(File, Id, Fields)</code> gives the fields as a <code>TStringArray</code> (element 0 is field 1), and <code>Db.WriteArray</code> writes one back. This is MATREAD and MATWRITE.</p>
+
+<h2>Associated values</h2>
+<p>When two or more multivalued fields run in parallel, value <i>n</i> of each belongs together. In the library program, field 6 of a book holds the borrowers and field 7 their due dates:</p>
+<pre class="out">6  BORROWERS  1]2
+7  DUE        21525]21560</pre>
+<p>Member 1's book is due on day 21525 and member 2's on day 21560. The database knows nothing about this: the association lives in your program. That makes one rule important:</p>
+<div class="note"><b>Change associated fields together.</b> Append to both. Remove value <i>n</i> from both. Locate in one, then use the same position in the other. Most multivalue bugs come from breaking this rule.</div>
+<pre class="code">Book := Replace(Book, 6, -1, 0, MemberId);           { append a borrower }
+Book := Replace(Book, 7, -1, 0, IntToStr(Due));      { and the due date with it }
+...
+if Locate(MemberId, Book, 6, 0, P) then              { P: which loan }
+begin
+  Book := Remove(Book, 6, P);                        { remove both halves of it }
+  Book := Remove(Book, 7, P);
+end;</pre>
+<p>The <b>associated-value helpers</b> keep the rule for you. You name the group once, as field numbers with commas between, and every call treats the group as rows of a small table. The ones that change the record are procedures that change it in place:</p>
+<table>
+<tr><th>Call</th><th>Does</th></tr>
+<tr><td><code>AssocAppend(Rec, '6,7', Member + FM + Due)</code></td><td>adds a row at the end of every field of the group</td></tr>
+<tr><td><code>AssocFind(Rec, 6, Member)</code></td><td>the row whose field 6 holds the value, or 0</td></tr>
+<tr><td><code>AssocGet(Rec, '6,7', N)</code></td><td>row <i>N</i>: its values, FM between them</td></tr>
+<tr><td><code>AssocSet(Rec, '6,7', N, Values)</code></td><td>replaces row <i>N</i></td></tr>
+<tr><td><code>AssocRemove(Rec, '6,7', N)</code></td><td>removes row <i>N</i> from every field</td></tr>
+<tr><td><code>AssocCount(Rec, '6,7')</code></td><td>the number of rows: the most values any field of the group has</td></tr>
+</table>
+<pre class="code">P := AssocFind(Book, 6, MemberId);
+if P &gt; 0 then AssocRemove(Book, '6,7', P);          { both halves, always }</pre>
+
+<div class="sidebar"><b>Answers in <code>out</code> parameters.</b> Calls that answer more than a status give it back in an <code>out</code> parameter: <code>Db.Read(File, Id, Rec)</code>, <code>Db.Count(File, N)</code>, <code>OConv(Value, Code, Shown)</code>. Pascal empties an <code>out</code> parameter on the way in, so don't pass the same variable as input and answer: <code>OConv(S, Code, S)</code> gives <code>''</code>. Use another variable.</div>
+
+<!-- ================================================================== 5 -->
+<h1 id="ch5"><span class="num">5</span>Files and records</h1>
+
+<h2>Status codes and errors</h2>
+<p>Every <code>TMvDatabase</code> call returns a <code>LongInt</code> status. <code>MV_OK</code> is 0. Each failure has its own code (the full list is in chapter 17), <code>LastError</code> gives a sentence for people, <code>StatusName(St)</code> gives <code>'MV_LOCKED'</code> and <code>StatusText(St)</code> a few words. Check the status of every call whose failure matters.</p>
+<pre class="code">case Db.Read('CUSTOMERS', Id, Rec) of
+  MV_OK:        { use Rec };
+  MV_NOT_FOUND: WriteLn('no customer ', Id);
+else
+  WriteLn('error: ', Db.LastError);
+  Halt(1);
+end;</pre>
+
+<h2>Files</h2>
+<table>
+<tr><th>Call</th><th>Does</th></tr>
+<tr><td><code>CreateFile(File)</code></td><td>makes an empty file; <code>MV_FILE_EXISTS</code> if it is there</td></tr>
+<tr><td><code>DeleteFile(File)</code></td><td>removes it with its records, indexes and dictionary</td></tr>
+<tr><td><code>ListFiles(Names)</code></td><td>every file name, FM between them</td></tr>
+<tr><td><code>Compact(File)</code></td><td>rewrites the file without its old record copies (chapter 16)</td></tr>
+<tr><td><code>SetLimits(File, MaxBytes, MaxRecords)</code></td><td>a largest record and a most records (0: none). Writes past them get <code>MV_TOO_LARGE</code> or <code>MV_FULL</code>; every record a transaction or a <code>WriteMany</code> adds is counted; one runaway client can't fill the disk</td></tr>
+<tr><td><code>SetFileSync(File, Mode)</code></td><td>whether this file's writes are flushed one by one: <code>MV_SYNC_ON</code>, <code>MV_SYNC_OFF</code>, or <code>MV_SYNC_DEFAULT</code> (as the database was opened). A scratch file can be fast while the ledger stays durable</td></tr>
+<tr><td><code>FileInfo(File, Info)</code></td><td>1 records · 2 bytes on disk · 3 live bytes · 4 sync mode · 5–6 the limits · 7 indexed fields · 8 their conversions</td></tr>
+</table>
+<p>Through a service with an admin token, <code>DeleteFile</code>, <code>SetLimits</code> and <code>SetFileSync</code> are for admin sessions only (chapter 10). File names are 1–64 characters: a letter, then letters, digits, <code>_</code>, <code>.</code> or <code>-</code>. Upper case is the custom (<code>CUSTOMERS</code>), and names are case-sensitive.</p>
+
+<h2>Record ids</h2>
+<p>An id is 1 to 255 bytes of valid UTF-8, with no marks and no control characters. <code>Zoë</code>, <code>2026-12-11*7</code> and <code>東京</code> are all good ids.</p>
+<p><code>NextId(File, Id)</code> gives the next number not in use (<code>'1'</code>, <code>'2'</code>, …), and never the same one twice, even to two sessions at once. It's the usual way to number orders or members.</p>
+<p><b>Sequences</b> are named counters kept by the database itself, with no record and no lock: <code>NextSeq('INVOICE', N)</code> gives 1, 2, 3 … and <code>SetSeq('INVOICE', '5000')</code> sets where it is. Use one when a number isn't a record id, or when several files share one numbering.</p>
+
+<h2>Reading and writing</h2>
+<table>
+<tr><th>Call</th><th>Does</th></tr>
+<tr><td><code>Read(File, Id, Rec)</code></td><td>the whole record; <code>MV_NOT_FOUND</code> if there is none</td></tr>
+<tr><td><code>Write(File, Id, Rec)</code></td><td>stores the whole record (new or replacing), then releases this session's lock on it</td></tr>
+<tr><td><code>WriteU(File, Id, Rec)</code></td><td>stores it and keeps the lock</td></tr>
+<tr><td><code>DeleteRecord(File, Id)</code></td><td>removes it, and its lock</td></tr>
+<tr><td><code>Exists(File, Id)</code></td><td><code>MV_OK</code> or <code>MV_NOT_FOUND</code>, without reading it</td></tr>
+<tr><td><code>ReadV(File, Id, F, Value)</code></td><td>one field</td></tr>
+<tr><td><code>WriteV(File, Id, F, Value)</code></td><td>one field: reads, replaces and writes the record in one atomic step</td></tr>
+<tr><td><code>ReadMany(File, Ids, Recs, Missing)</code></td><td>many records in one call (one round trip): <code>Recs[I]</code> is the record of the id at position <i>I</i> (counting from 0), <code>''</code> for one that isn't there; those ids are listed in <code>Missing</code> and the call answers <code>MV_NOT_FOUND</code>. All are read at one moment</td></tr>
+<tr><td><code>WriteMany(File, Ids, Recs)</code></td><td>many records in one call, all or none: every record is checked first, then they are stored as one transaction (chapter 7)</td></tr>
+<tr><td><code>ReadStamp</code>, <code>WriteIf</code></td><td>optimistic writing: chapter 6</td></tr>
+</table>
+<p>A write is refused with <code>MV_LOCKED</code> if <i>another</i> session holds the record's lock (chapter 6). It is refused with <code>MV_BAD_UTF8</code> if the record isn't valid UTF-8. Nothing else about a record's content is checked: any field can hold anything.</p>
+
+<h2>Listing and counting</h2>
+<p><code>SelectAll(File, Ids)</code> returns every id in the file, with field marks between them, in a stable order:</p>
+<ul>
+<li>ids that are all digits come first, in number order (<code>2</code>, <code>007</code>, <code>10</code>);</li>
+<li>then every other id, in byte order (for UTF-8 that is code-point order).</li>
+</ul>
+<p><code>Count(File, N)</code> gives the number of records without listing them. <code>SelectPage(File, After, N, Ids)</code> gives the next <i>N</i> ids after <code>After</code> in the same order (<code>''</code>: from the start), so a client can walk a large file a page at a time over the network.</p>
+<p>There is no SELECT WITH… by design. A program that wants "customers in Zürich" either reads the ids from an index (chapter 8), or walks <code>SelectAll</code>'s list and keeps what it wants. On a local database that walk reads tens of thousands of records a second.</p>
+<pre class="code">Db.SelectAll('CUSTOMERS', Ids);
+Hits := '';
+for I := 1 to DCount(Ids, FM) do
+begin
+  Id := Part(Ids, FM, I);
+  if (Db.Read('CUSTOMERS', Id, Rec) = MV_OK) and (Extract(Rec, 2) = 'Zürich') then
+    Hits := Replace(Hits, -1, 0, 0, Id);
+end;</pre>
+
+<h2>Select lists, sorting and filtering</h2>
+<p>Three client-side helpers make that walk shorter. None of them is a query language: each is a loop you would otherwise write yourself.</p>
+<p><b><code>TSelectList</code></b> is the READNEXT loop:</p>
+<pre class="code">var SL: TSelectList;
+...
+SL.SelectAll(Db, 'CUSTOMERS');           { or SL.Load(Ids) with ids from Find, FindRange ... }
+while SL.ReadNext(Id) do
+  ...</pre>
+<p><b><code>SortIds(Db, File, Ids, Field [, Numeric [, Descending]])</code></b> sorts a list of ids by the first value of a field of their records: as text, or as numbers (numbers before anything that isn't one). Ties keep the ids in order. Dates stored as day numbers sort correctly as numbers.</p>
+<p><b><code>FilterIds(Db, File, Ids, @Keep [, Ctx])</code></b> keeps the ids whose records your function accepts. It reads them 500 at a time with <code>ReadMany</code>:</p>
+<pre class="code">function InZurich(const Id, Rec: string; Ctx: Pointer): Boolean;
+begin
+  Result := Extract(Rec, 2) = 'Zürich';
+end;
+...
+Db.SelectAll('CUSTOMERS', Ids);
+FilterIds(Db, 'CUSTOMERS', Ids, @InZurich);
+SortIds(Db, 'CUSTOMERS', Ids, 1);                     { by name }</pre>
+
+<!-- ================================================================== 6 -->
+<h1 id="ch6"><span class="num">6</span>Locks</h1>
+<p>Two programs that read the same record, change it and write it back will lose one of the changes unless something makes them take turns. Record locks are that something.</p>
+
+<h2>What a lock is in MV Mini</h2>
+<ul>
+<li><b>A lock belongs to a session.</b> An embedded <code>TMvEmbeddedDb</code> is one session, and so is each one made with <code>OpenSession</code> (chapter 10); each connection to the service is another.</li>
+<li><b>Locks are mandatory.</b> While a session holds a record's lock, every other session's <code>Write</code>, <code>WriteU</code>, <code>WriteV</code> and <code>DeleteRecord</code> of that record is refused with <code>MV_LOCKED</code>. Reads are never blocked.</li>
+<li><b>A lock can be on an id with no record.</b> That reserves the id.</li>
+<li><b>Locks end with the session.</b> <code>Close</code>, a dropped connection or a crashed client releases every lock it held. No record stays locked because a program died.</li>
+</ul>
+
+<h2>The update pattern</h2>
+<pre class="code">St := Db.ReadU('STOCK', Item, Rec, 2000);          { lock, then read; wait up to 2 s for the lock }
+if St &lt;&gt; MV_OK then ...                             { MV_LOCKED: still busy after 2 s }
+Rec := Replace(Rec, 1, 0, 0, IntToStr(StrToInt(Extract(Rec, 1)) - Qty));
+Db.Write('STOCK', Item, Rec);                       { write, and release the lock }</pre>
+<p>If you change your mind after <code>ReadU</code>, call <code>Unlock(File, Id)</code>. <code>Lock(File, Id, WaitMs)</code> locks without reading. <code>UnlockAll</code> releases everything the session holds.</p>
+
+<h2>Waiting</h2>
+<p><code>ReadU</code> and <code>Lock</code> take an optional <code>WaitMs</code>:</p>
+<ul>
+<li>0 (the default) answers at once: <code>MV_OK</code> or <code>MV_LOCKED</code>.</li>
+<li>A positive number waits up to that many milliseconds for the other session to let go.</li>
+</ul>
+<p>Waiting happens in the server (or the engine), so it costs the network nothing. A waiter sleeps until the lock is let go, and is woken then, not on a timer. Waiters are served in turn: while anyone waits for a lock, it goes to the first in line, not to whoever asks next, so a stream of shared locks can't starve a session that wants the lock exclusively.</p>
+
+<h2>New records</h2>
+<p>When <code>ReadU</code> finds no record, it answers <code>MV_NOT_FOUND</code> but <b>keeps the lock</b>. You can then create the record, knowing no other session can create it first:</p>
+<pre class="code">St := Db.ReadU('COUNTERS', 'HITS', Rec, 5000);
+if St = MV_NOT_FOUND then Rec := '0';                 { it is ours to create }
+...
+Db.Write('COUNTERS', 'HITS', IntToStr(N));</pre>
+<p>The <code>counter</code> program (chapter 14) is this pattern in a loop. Five copies of it, run at once against one server, each adding 200, always end at exactly 1000.</p>
+
+<h2>Several records: lock in a fixed order</h2>
+<p>A transfer between two accounts needs both locked. If one program locks A and then B while another locks B and then A, each can end up waiting for the other forever. That's a <b>deadlock</b>. The cure is a rule every program keeps:</p>
+<div class="note"><b>Always take locks in the same order.</b> For example, lower id first, or "the book, then the member". Then no cycle of waiting can form.</div>
+<p>The <code>library</code> program always locks the book, then the member. <code>mvbank</code> locks the lower account id first and checks that no money is ever lost (chapter 14). A <code>WaitMs</code> limit is the second line of defence: a program that times out gives up and tries again rather than hanging.</p>
+
+<div class="sidebar"><b>Each call is atomic; a sequence of calls is not.</b> Between your <code>Write</code> of one record and your <code>Write</code> of the next, another session can read both and see the first changed and the second not yet. Locks stop other sessions <i>changing</i> what you hold. They don't hide your half-finished work from readers. <code>mvbank</code>'s auditor shows this happening. If a reader must never see half of a change, put the change in one record (one record holding a whole order is the multivalue way), or make it a transaction (chapter 7), and read with <code>ReadMany</code>.</div>
+
+<h2>Shared locks</h2>
+<p><code>LockShared(File, Id [, WaitMs])</code> lets many sessions hold a record together. While any session shares it, no <i>other</i> session can lock it exclusively or write it. Use it to keep a record steady while you read several things that depend on it: a price list while you price an order, say. A shared lock is released by <code>Unlock</code>, by your own write of the record, and with the session. A session that shares a record and then calls <code>Lock</code> on it upgrades its lock, if no one else shares it. If two sessions that share a record both wait to make it exclusive, each would wait for the other: the second is refused at once with <code>MV_LOCKED</code> and a message saying why. Let go of the shared lock first.</p>
+
+<h2>Locking a whole file</h2>
+<p><code>LockFile(File [, WaitMs])</code> takes the whole file at once: it waits until no other session holds any lock in the file, and then no other session can write any record of it until <code>UnlockFile(File)</code>. It is for bulk jobs (a nightly price update, a re-import) that would otherwise need a lock per record.</p>
+
+<h2>Optimistic writes</h2>
+<p>A lock held while a person looks at a screen is a lock held for minutes. For that case MV Mini offers <b>record stamps</b>:</p>
+<pre class="code">Db.ReadStamp('CUSTOMERS', Id, Rec, Stamp);           { no lock taken }
+{ ... the user edits for as long as they like ... }
+if Db.WriteIf('CUSTOMERS', Id, NewRec, Stamp) = MV_CHANGED then
+  ShowMessage('Someone else changed this customer: reload it');</pre>
+<p>The stamp is a fingerprint of the record's contents: it changes whenever they do, and not when the file is compacted. <code>WriteIf</code> writes only if it hasn't, so the second of two people editing the same record is told, instead of silently overwriting the first. The stamp of a record that doesn't exist is <code>'0'</code>, so <code>WriteIf(…, '0')</code> creates a record only if no one else has.</p>
+
+<!-- ================================================================== 7 -->
+<h1 id="ch7"><span class="num">7</span>Transactions</h1>
+<p>Some changes are several writes that must all happen or none: the two balances and the ledger entry of a transfer; an order and the stock it takes. A <b>transaction</b> makes them one.</p>
+<pre class="code">Db.BeginTransaction;
+Db.Write('ACCOUNTS', From_, FromRec);
+Db.Write('ACCOUNTS', To_, ToRec);
+Db.Write('LEDGER', Entry, EntryRec);
+if Db.Commit &lt;&gt; MV_OK then                          { all three are stored, or none }
+  WriteLn(Db.LastError);</pre>
+<ul>
+<li><b>Writes wait for Commit.</b> Between <code>BeginTransaction</code> and <code>Commit</code>, <code>Write</code>, <code>WriteV</code>, <code>DeleteRecord</code> and <code>WriteMany</code> are checked (ids, UTF-8, locks, limits) and kept by the engine, not stored. Other sessions don't see them.</li>
+<li><b>Your own reads see them.</b> <code>Read</code>, <code>ReadV</code>, <code>Exists</code> and <code>ReadMany</code> in the transaction's session answer with its waiting writes. <code>Find</code>, <code>SelectAll</code> and <code>Count</code> show only what is stored.</li>
+<li><b>Commit checks everything again, then stores everything.</b> If any write would now fail (another session locked the record in between, a write hook refuses it, a <code>WriteIf</code>'s record has changed since its stamp (<code>MV_CHANGED</code>), the records the transaction adds would pass the file's limits), <code>Commit</code> stores nothing and says why. Either way the transaction is over.</li>
+<li><b>Rollback</b> throws the waiting writes away, and releases the locks those writes would have released when stored. Other locks you took stay yours. A <code>Commit</code> that stores nothing does the same.</li>
+<li><b>A crash can't leave half of one.</b> When every write is to one file, <code>Commit</code> puts them into its log as one group, between an opening and a closing marker, and flushes once. Opening the file applies a group only if its closing marker is there, so a group cut short by a crash leaves nothing. When the writes are to several files, <code>Commit</code> first writes them all to <code>_journal.mvj</code> and flushes it, then stores them, then removes the journal. If the program or the machine stops in between, the next <code>Open</code> finds the whole journal and finishes the job. A journal that is itself torn or damaged (the crash came before Commit returned) is thrown away, and nothing of that transaction is stored.</li>
+<li><b>If the disk fails during a Commit,</b> after the journal is written, the database stops: every later command answers <code>MV_IO</code> until the folder is opened again, and opening it finishes the transaction from the journal. Carrying on with part of a transaction stored would be worse.</li>
+<li><b>A transaction is held in memory until Commit,</b> so it has a size: at most 100,000 writes and 256 MB. A write past that gets <code>MV_TOO_LARGE</code>, and the transaction keeps what it had: commit it in parts. At Commit the engine needs about one and a half times the transaction's size in memory.</li>
+<li><b>A transaction ends with its session.</b> A client that disconnects in the middle of one has its transaction rolled back.</li>
+</ul>
+<div class="note"><b>Transactions don't replace locks.</b> A transaction makes your writes atomic; it does not stop another session changing a record between your read and your Commit. Lock what you read and mean to change (lower id first), then begin, write and commit. The writes release their locks when Commit stores them. <code>ACCOUNTS.TRANSFER</code> in chapter 13 is exactly this.</div>
+<p><code>InTransaction</code> tells you whether one is open. <code>BeginTransaction</code> inside one answers <code>MV_IN_TRANSACTION</code>; <code>Commit</code> or <code>Rollback</code> without one answers <code>MV_NO_TRANSACTION</code>. Transactions are meant to be short: a few writes, not a night's batch.</p>
+
+<!-- ================================================================== 8 -->
+<h1 id="ch8"><span class="num">8</span>Indexes</h1>
+<p>An index finds records by a field's value without reading the file.</p>
+<pre class="code">Db.CreateIndex('BOOKS', 4);                          { field 4: ISBN }
+Db.Find('BOOKS', 4, '978-0-00-000002-2', Ids);       { Ids: FM between them; MV_NOT_FOUND if none }</pre>
+<ul>
+<li><b>Every value and subvalue is indexed.</b> A book with three authors in field 2 is found by any one of them. A customer with two phone numbers is found by either.</li>
+<li><b>Matches are exact,</b> byte for byte: <code>'Zoë'</code> is not <code>'ZOË'</code>, unless the index has a conversion (below).</li>
+<li><b><code>Find</code> returns its ids in <code>SelectAll</code>'s order,</b> the same every time, whatever order the records were written in.</li>
+<li><b>Indexes can't fall out of step with the data.</b> They live in memory, are rebuilt from the file when it's opened, and every write updates them in the same step as the data.</li>
+<li><b>The costs:</b>
+  <ul><li>memory: roughly the size of the indexed values, plus their ids;</li>
+  <li>a little time when a file is opened.</li></ul>
+  For files of up to a few hundred thousand records this is small.</li>
+<li><code>ListIndexes(File, Fields)</code> lists the indexed field numbers, <code>IndexConversion(File, Field, Conv)</code> gives one's conversion, and <code>DeleteIndex(File, Field)</code> drops one.</li>
+<li><code>Find</code> on a field with no index answers <code>MV_NO_INDEX</code>. It never quietly reads the whole file.</li>
+</ul>
+
+<h2>What an index compares</h2>
+<p><code>CreateIndex(File, Field [, Conv])</code> takes an optional third argument that says how the index keeps its values:</p>
+<table>
+<tr><th>Conv</th><th>Keeps</th><th>For</th></tr>
+<tr><td><code>''</code> (default)</td><td>the value itself, in byte order</td><td>codes, emails, ISBNs, ids</td></tr>
+<tr><td><code>'N'</code></td><td>whole numbers in numeric order (<code>-3 &lt; 9 &lt; 10 &lt; 100</code>), anything else after them</td><td>amounts, quantities, day numbers (dates)</td></tr>
+<tr><td>a conversion code</td><td>the value through that output conversion; Find, FindRange and FindPrefix convert what you look for the same way</td><td><code>'MCU'</code>: find names in any case. <code>'T3'</code>: by the first three characters</td></tr>
+</table>
+<pre class="code">Db.CreateIndex('CUSTOMERS', 1, 'MCU');
+Db.Find('CUSTOMERS', 1, 'zoë müller', Ids);          { finds 'Zoë Müller' (ASCII letters fold) }</pre>
+
+<h2>Ranges and prefixes</h2>
+<p>An index keeps its values in order, so it can answer more than "equal to":</p>
+<pre class="code">Db.CreateIndex('ORDERS', 4, 'N');                    { field 4: the order date, a day number }
+Db.FindRange('ORDERS', 4, '21524', '21530', Ids);    { this week's orders, in date order }
+Db.FindRange('ORDERS', 4, '21530', '', Ids);         { '' leaves an end open: today on }
+Db.FindPrefix('CUSTOMERS', 1, 'MÜ', Ids);            { every name starting MÜ }</pre>
+<p>Both ends of a range are included. Each id comes once, in the order of the values that matched. <code>FindPrefix</code> isn't offered on an <code>'N'</code> index (use a range). Both answer <code>MV_NOT_FOUND</code> when nothing matches.</p>
+
+<!-- ================================================================== 9 -->
+<h1 id="ch9"><span class="num">9</span>The dictionary and conversions</h1>
+
+<h2>The dictionary is optional</h2>
+<p>Field numbers always work. The dictionary adds names, and for each name an optional output conversion, input conversion and description. It's kept centrally in the database's catalog, so every program sees the same definitions.</p>
+<pre class="code">Db.DefineField('BOOKS', 'DUE', 7, 'D4/', 'D4/', 'Due dates, associated with BORROWERS');
+Db.ReadNamed('BOOKS', '1', 'DUE', Due);               { '12/25/2026]01/10/2027': converted }
+Db.ReadNamed('BOOKS', '1', 'DUE', Due, False);        { '21544]21560': as stored }
+Db.WriteNamed('BOOKS', '1', 'DUE', '01/15/2027');     { stored as 21565 }
+Db.FindNamed('BOOKS', 'ISBN', '978-...', Ids);        { through the index on ISBN's field }
+N := Db.FieldNo('BOOKS', 'title');                    { 1: names match in any case }</pre>
+<p>The other calls are <code>GetField</code> (everything about one name), <code>ListFields</code>, <code>RemoveField</code>, and <code>GetDictionary(File, Names, Fields, OConvs, IConvs, Descriptions)</code>, which gives the whole dictionary in one call as five parallel lists. Two names may map to the same field number. The <code>dump</code> program and <code>mvcsv export</code> use the dictionary to label and convert what they print.</p>
+<p><b>Caching.</b> Each named call looks its name up first, which over the network is a round trip. <code>Db.CacheDictionary(True)</code> keeps each file's dictionary in your <code>TMvDatabase</code> after its first use, so named access costs nothing extra. Changes made through the same <code>TMvDatabase</code> clear its copy; to see another session's changes, call <code>CacheDictionary(True)</code> again.</p>
+
+<h2>Building and maintaining the dictionary</h2>
+<p>These calls are all made of the ones above, so they work embedded and through the service alike:</p>
+<table>
+<tr><th>Call</th><th>Does</th></tr>
+<tr><td><code>RenameField(File, Old, New)</code></td><td>the same field, conversions and description under a new name</td></tr>
+<tr><td><code>SetFieldConversions(File, Name, OConv, IConv)</code></td><td>changes the conversions, keeping the rest</td></tr>
+<tr><td><code>SetFieldDescription(File, Name, Text)</code></td><td>changes the description</td></tr>
+<tr><td><code>FieldNames(File, Field, Names)</code></td><td>every name a field number has</td></tr>
+<tr><td><code>ExportDictionary(File, Text)</code></td><td>the dictionary as text: a line per field, tabs between name, number, output and input conversion, description</td></tr>
+<tr><td><code>ImportDictionary(File, Text [, ReplaceAll])</code></td><td>defines every field the text lists. Every line is checked before any is defined, so a mistake changes nothing; blank lines and <code>#</code> comments are skipped</td></tr>
+<tr><td><code>CopyDictionary(From, To [, ReplaceAll])</code></td><td>gives one file another's dictionary</td></tr>
+<tr><td><code>ClearDictionary(File)</code></td><td>removes every name; the records are untouched</td></tr>
+<tr><td><code>CheckRecord(File, Rec, Problems)</code></td><td>checks a record against the output conversions: every value that doesn't convert is listed (name ] value number ] the value) and the call answers <code>MV_BAD_CONVERSION</code></td></tr>
+</table>
+<p>The text form is meant to live in your source control next to your programs: <code>mvdict WHERE FILE export &gt; customers.dict</code> today, <code>mvdict WHERE FILE import customers.dict</code> on the next machine. The <code>mvdict</code> program (chapter 14) puts every one of these calls on the command line.</p>
+
+<h2>Conversions</h2>
+<p><code>OConv(Internal, Code, External)</code> converts a stored value for display. <code>IConv(External, Code, Internal)</code> converts what a person typed into the stored form. Both return <code>MV_BAD_CONVERSION</code> for a code they don't know or data they can't convert, such as 02/30/2026, or a number too large for the code. Applied to a multivalued field, they convert each value and subvalue and keep the marks. <code>Today</code> gives today as a day number and <code>TimeNow</code> the time as seconds since midnight, both in the local time zone (<code>TZ</code> as the C library reads it, in every form it takes).</p>
+<table>
+<tr><th>Code</th><th>Stored</th><th>Shown</th><th>Notes</th></tr>
+<tr><td><code>D</code></td><td>21530</td><td>11 DEC 2026</td><td>dates are days since 31 Dec 1967 (day 0), so day numbers sort and subtract; years 1 to 9999</td></tr>
+<tr><td><code>D4/</code> <code>D2/</code></td><td>21530</td><td>12/11/2026, 12/11/26</td><td>month first</td></tr>
+<tr><td><code>D4/E</code> <code>D2/E</code></td><td>21530</td><td>11/12/2026</td><td>E: day first</td></tr>
+<tr><td><code>D4-</code> <code>D2-</code></td><td>21530</td><td>12-11-2026</td><td></td></tr>
+<tr><td><code>DISO</code></td><td>21530</td><td>2026-12-11</td><td>ISO 8601</td></tr>
+<tr><td><code>MT</code> <code>MTS</code></td><td>45296</td><td>12:34, 12:34:56</td><td>seconds since midnight</td></tr>
+<tr><td><code>MD<i>n</i></code></td><td>1234567</td><td>12345.67 (MD2)</td><td>scaled integers: money without rounding errors</td></tr>
+<tr><td><code>MD<i>n</i>,</code></td><td>1234567</td><td>12,345.67</td><td>with thousands separators</td></tr>
+<tr><td><code>MD<i>n</i>,$</code> <code>MR<i>n</i>,$</code></td><td>1234567</td><td>$12,345.67</td><td>with a currency sign; MR is another name for MD. Input accepts the <code>$</code> and commas</td></tr>
+<tr><td><code>MCU</code> <code>MCL</code> <code>MCT</code></td><td>ada LOVELACE</td><td>ADA LOVELACE, …, Ada Lovelace</td><td>upper, lower, title case</td></tr>
+<tr><td><code>L<i>n</i></code> <code>R<i>n</i></code></td><td>Zürich</td><td>"Zür" (L3), "&nbsp;&nbsp;Zürich" (R8)</td><td>cut or padded to <i>n</i> characters, left or right aligned; input trims the spaces</td></tr>
+<tr><td><code>G<i>s</i><i>d</i><i>n</i></code></td><td>2026/12/11</td><td>12 (G1/1)</td><td>group extract: skip <i>s</i> parts split by <i>d</i>, take <i>n</i>. Output only</td></tr>
+<tr><td><code>T<i>n</i></code> <code>T<i>s</i>,<i>n</i></code></td><td>Zürich</td><td>Zür (T3), üri (T2,3)</td><td>text extract, in characters. Output only</td></tr>
+<tr><td><code>MX</code></td><td>Hi</td><td>4869</td><td>hexadecimal, both ways</td></tr>
+</table>
+<p>The <code>dates</code> program shows both directions:</p>
+<pre class="out"><!--INCLUDE out/dates.txt--></pre>
+<p>The conversions run in your program, not in the database, and the Python, Lua and tiko clients have the same ones: all four give the same answer, digit for digit, on more than 6,000 compared cases.</p>
+
+<!-- ================================================================== 10 -->
+<h1 id="ch10"><span class="num">10</span>The service</h1>
+<p><code>mvmini-server</code> owns one database folder and serves it to any number of clients over TCP or a Unix socket.</p>
+<pre class="code">mvmini-server FOLDER [--host 127.0.0.1 | --host unix:/PATH] [--port 7171] [--token-file FILE]
+              [--admin-token-file FILE] [--tokens-file FILE] [--backup-dir DIR]
+              [--allow-uid N,..] [--allow-gid N,..] [--tls-cert FILE --tls-key FILE] [--no-sync]
+              [--lua-dir DIR [--lua-path DIRS] [--lua-max-steps N] [--lua-max-mb N]]</pre>
+<p>It prints a line when it starts and when it stops, and one for each connection it refuses or a session that ends because of an error. <code>--version</code> says which version it is. The Lua options are in chapter 13.</p>
+
+<h2>The token</h2>
+<p>Every connection must first present the service's token. The server compares tokens in constant time. A wrong token is answered with <code>MV_DENIED</code> only after a second, which makes guessing slow, and the connection is closed.</p>
+<ul>
+<li><b>Where the server gets it:</b> from <code>--token-file</code> (its first line), or from the <code>MVMINI_TOKEN</code> environment variable. It is never given on the command line, where other users could see it in the process list.</li>
+<li><b>TCP always needs a token,</b> loopback included: every user of the machine can reach loopback. Given none, <code>mvmini-server</code> makes a random one into <code>FOLDER/server.token</code> (mode 0600), keeps it for later starts and prints where it is; a client of the same user reads it with <code>export MVMINI_TOKEN=$(cat FOLDER/server.token)</code>. A token file that other users may read is refused. In your own server, <code>NewToken</code> (unit <code>MvServe</code>) makes one.</li>
+<li><b>Making a token:</b>
+<pre class="code">umask 077; head -c 24 /dev/urandom | base64 &gt; /etc/mvmini/token</pre></li>
+<li><b>Clients</b> in this release read it from <code>MVMINI_TOKEN</code>.</li>
+<li><b>An admin token</b> (<code>--admin-token-file</code>) is a second token. When one is set, only its sessions may <code>DeleteFile</code>, <code>SetFileSync</code>, <code>SetLimits</code>, <code>Backup</code> and <code>SetAudit</code>; sessions with the other token get <code>MV_DENIED</code> for those. Without one, the single token may do everything.</li>
+<li><b>A backup folder</b> (<code>--backup-dir DIR</code>): a client's <code>Backup('name')</code> then takes a plain folder name and makes it inside <code>DIR</code>. Without one, a client may back up to any path the server can write.</li>
+<li><b>One token per application</b> (<code>--tokens-file FILE</code>, in place of the two files above): a line each, <code>NAME TOKEN</code> or <code>NAME TOKEN admin</code>. Delete a line and restart to shut that application out. The audit trail names the application, and when no line says <code>admin</code>, every token may do everything. Your own server passes the same lines as its token.</li>
+<li><b>Before its token is accepted,</b> a client may send only 64 KB, within 10 seconds from connecting (the whole HELLO, however slowly it arrives), or it is dropped, and at most 16 connections may be waiting to do so. At most 512 connections are served at once.</li>
+<li><b>Off loopback,</b> every token must be at least 16 bytes.</li>
+</ul>
+
+<h2>Sessions</h2>
+<ul>
+<li><b>Each connection is a session</b> with its own locks, transaction and watches, served by its own thread. All of them go when the connection does.</li>
+<li><b>Calls are atomic.</b> The engine runs one command at a time, so each call sees and leaves the database whole.</li>
+<li><b>Lock waits happen without holding the engine,</b> so a waiting client doesn't slow anyone else. Waiters are served in turn: while one waits, the lock goes to it, not to whoever asks next.</li>
+<li><b>Synced writes share their flushes.</b> A session's write is acknowledged only once it is on the disk, but the flush is made after the engine has been let go, and one flush covers every write that is waiting for it. So many sessions writing at once cost one flush per round, not one each, and readers never wait behind a flush.</li>
+<li><b>An error ends one session, never the server.</b> If a session's work fails inside the server (a request too large for the memory left, say), the server says so in one line and ends that session as if its client had gone, locks and all; every other session goes on.</li>
+<li><b>A <code>TMvDatabase</code> belongs to one thread at a time.</b> A program with several threads gives each its own <code>TMvDatabase</code> and connection, as <code>mvbank</code> does.</li>
+<li><b>Embedded, the same works with sessions.</b> <code>S.OpenSession(Db)</code> makes the <code>TMvEmbeddedDb</code> <code>S</code> another session on <code>Db</code>'s open database, with its own locks, transaction and watches: what a second connection is to the service. Give each thread its own. The database closes when its last session does. On a connected <code>TMvDatabase</code> it answers <code>MV_BAD_ARGUMENT</code>: connect again instead.</li>
+</ul>
+
+<h2>Unix sockets</h2>
+<p>On one machine, a Unix socket is quicker than TCP and needs no token. The server makes the socket 0660 and asks the kernel which user each connection comes from: its own user and root may connect, and so may those given with <code>--allow-uid</code> and <code>--allow-gid</code> (numbers, commas between; a group admits its members). Anyone else gets <code>MV_DENIED</code>, and the audit trail records each session's user and process. Give the server a host of <code>unix:</code> and a path, and give clients the same:</p>
+<pre class="code">mvmini-server ./data --host unix:/run/mvmini/mvmini.sock
+
+Db.ConnectTo('unix:/run/mvmini/mvmini.sock');</pre>
+<p>A socket file left by a server that died is replaced; one in use by a running server is not.</p>
+
+<h2>Keeping a connection</h2>
+<p><code>Ping</code> answers <code>MV_OK</code> while the database answers. After a server restart, a call answers <code>MV_NETWORK</code>; <code>Reconnect</code> connects again with what <code>Connect</code> was given. The old session is gone, and its locks and transaction with it, so redo whatever they protected. The client ignores <code>SIGPIPE</code>, so a server that goes away is an <code>MV_NETWORK</code> status, not the end of your program.</p>
+<p>TCP keepalive is on at both ends, probing after 60 seconds of silence. So when a client's machine or network goes away without closing the connection, its session, with its locks and transaction, ends after about 90 seconds.</p>
+<p>An answer over 300 MB is refused with <code>MV_TOO_LARGE</code> and a message saying to ask for less (<code>SelectPage</code>, fewer ids in <code>ReadMany</code>). The connection stays open. A client refuses to send a request that size itself. The server reads a large request in pieces as it arrives, so a client that only claims a large request costs it nothing.</p>
+<p><b>Versions.</b> Client and server tell each other their protocol number when they connect, and each refuses one it can't work with: the call answers <code>MV_VERSION</code>. <code>ServerVersion</code> gives the server's <code>MVMINI_VERSION</code> (embedded, the units' own).</p>
+
+<h2>Statistics</h2>
+<p><code>Stats(Info)</code> describes the running database: 1 version · 2 sessions · 3 commands run · 4 records locked · 5 records share-locked · 6 files locked · 7 open transactions · 8 watching sessions · 9 seconds up · 10–13 each open file with its records, bytes on disk and live bytes · 14 audit entries that could not be stored. Dead space (bytes on disk less live bytes) tells you when a <code>Compact</code> is worth it.</p>
+
+<h2>Running it under systemd</h2>
+<p><code>service/mvmini.service</code> runs the server as a dedicated user, with the data in <code>/var/lib/mvmini/data</code> and the token in <code>/etc/mvmini/token</code>:</p>
+<pre class="code">sudo useradd --system --home /var/lib/mvmini --shell /usr/sbin/nologin mvmini
+sudo install -d -o mvmini -g mvmini -m 0750 /var/lib/mvmini/data /etc/mvmini
+sudo install -m 0755 bin/mvmini-server /usr/local/bin/
+head -c 32 /dev/urandom | base64 | sudo tee /etc/mvmini/token &gt;/dev/null
+sudo chown root:mvmini /etc/mvmini/token &amp;&amp; sudo chmod 0640 /etc/mvmini/token
+sudo cp service/mvmini.service /etc/systemd/system/
+sudo systemctl enable --now mvmini</pre>
+<p>The server refuses only a token file that other users may read, so <code>root:mvmini</code> with mode 0640 is fine. For an admin token or a backup folder, add <code>--admin-token-file</code> and <code>--backup-dir</code> to the unit's <code>ExecStart</code>.</p>
+<p><b>Several databases on one machine.</b> A server serves one folder, so several databases are several servers, one per folder, each with its own port or socket and its own token. <code>service/mvmini@.service</code> is a systemd template unit for that: <code>mvmini@library</code> serves <code>/var/lib/mvmini/library</code>, with its port, host, token file and other options in <code>/etc/mvmini/library.conf</code> (<code>service/example.conf</code> is one to start from) and its token in <code>/etc/mvmini/library.token</code>:</p>
+<pre class="code">sudo cp service/mvmini@.service /etc/systemd/system/ &amp;&amp; sudo systemctl daemon-reload
+sudo install -m 0640 -g mvmini service/example.conf /etc/mvmini/library.conf    # then give it a port
+head -c 32 /dev/urandom | base64 | sudo tee /etc/mvmini/library.token &gt;/dev/null
+sudo chown root:mvmini /etc/mvmini/library.token &amp;&amp; sudo chmod 0640 /etc/mvmini/library.token
+sudo systemctl enable --now mvmini@library</pre>
+<p>Each instance has its own folder, port (or socket) and token, and a folder's lock lets only one server open it, so two instances can never share one. <code>service/README.md</code> has the details.</p>
+<p>SIGTERM, which is what <code>systemctl stop</code> sends, stops the server cleanly: no new work is taken, running commands finish, and the folder is closed. Writes are synced as they happen, so even SIGKILL or a power cut loses nothing that was acknowledged (chapter 16).</p>
+
+<h2>From other machines</h2>
+<p>Without TLS the service speaks plain TCP, and says so when it starts on an address other than loopback: anyone on the network path can read the token and the data. To reach it from other machines, give it TLS, or keep it on loopback and use an SSH tunnel (<code>ssh -L 7171:127.0.0.1:7171 dbhost</code>) or a VPN. Either way, give it a token file (and an admin token for the operations that change how the database is kept), and limit who can reach the port with a firewall.</p>
+
+<h2>TLS</h2>
+<p>Give the server a certificate and its private key, as PEM files (the key in PKCS#8, the form <code>openssl</code> writes today), and every TCP connection shakes hands first. The token and everything after it are then encrypted, and the client knows it is talking to this server. For a database used inside one organization, a self-signed certificate is enough: the clients are given the certificate itself to trust.</p>
+<pre class="code">openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 825 \
+    -keyout /etc/mvmini/tls.key -out /etc/mvmini/tls.crt \
+    -subj "/CN=dbhost" -addext "subjectAltName=DNS:dbhost,IP:192.0.2.10"
+chmod 600 /etc/mvmini/tls.key
+mvmini-server /srv/mvdata --host 0.0.0.0 --token-file /etc/mvmini/token \
+    --tls-cert /etc/mvmini/tls.crt --tls-key /etc/mvmini/tls.key</pre>
+<p>The names after <code>subjectAltName</code> must include every name and address the clients will connect to: the client checks them. The server refuses a key file other users may read. A client trusts the certificate and connects:</p>
+<pre class="code">Db.UseTls('/etc/mvmini/tls.crt');                   { before Connect; Reconnect keeps it }
+Db.Connect('dbhost', 7171, Token);
+{ or in one call, from a WHERE string: }
+Db.ConnectTo('tls:dbhost:7171', Token, '/etc/mvmini/tls.crt');</pre>
+<p>With a certificate from a public authority, <code>UseTls</code> needs no file: the system's trusted roots are used. A second argument, <code>UseTls(CaFile, 'db.example.com')</code>, checks a different name than the one connected to. A certificate that doesn't check out gets <code>MV_NETWORK</code>, with OpenSSL's reason. The tools take <code>tls:HOST:PORT</code> as their <code>WHERE</code>, with the certificate to trust in <code>MVMINI_TLS_CA</code>.</p>
+<p>TLS (1.2 or later) is done by the system's OpenSSL 3, which <code>MvTls</code> and <code>MvTlsServer</code> load when it is first needed; FPC's own <code>openssl</code> unit looks only for OpenSSL 1. Over loopback TLS costs about a fifth more time on a small request and nothing measurable on bulk ones; over a real network, the network costs more.</p>
+
+<h2>Behind nginx</h2>
+<p>nginx can stand in front of the service: passing the binary protocol on with TLS, limits and logs of its own, or turning HTTP and JSON into MV Mini calls with <code>clients/lua/mvmini_http.lua</code>. Chapter 11 is about both.</p>
+
+<h2>Embedded or service?</h2>
+<p>A folder is owned by one program at a time, either a server or an embedded program. A second <code>Open</code> of a folder that's in use gets <code>MV_IN_USE</code>. So:</p>
+<ul>
+<li>if only one program will ever use the data, open it embedded;</li>
+<li>if one program with several threads will use it, it can stay embedded, with a session per thread from <code>OpenSession</code>;</li>
+<li>if several programs, or several copies of one, will use it, run the server and connect.</li>
+</ul>
+<p>Switching is one line of your program (or one argument, for a program that opens its <code>WHERE</code>), and the folder doesn't change.</p>
+
+<h2>A service in your own program</h2>
+<p><code>TMvService</code>, in <code>MvEmbedded</code>, serves a folder from a thread of your program, with every extension, hook and Lua command the program registered. It is a server of your own in a few lines:</p>
+<pre class="code">Svc := TMvService.Create('./data', '127.0.0.1', 7171, Token);
+if Svc.Start(ErrMsg) &lt;&gt; MV_OK then                 { returns once it listens, or with why not }
+  Halt(1);
+...                                                  { clients connect as to mvmini-server }
+Svc.Stop;                                            { stops it, and waits for it to end }
+Svc.Free;</pre>
+<p>Its fields, set before <code>Start</code>, are what <code>mvmini-server</code>'s options set: <code>Folder</code>, <code>Host</code> (<code>'unix:/PATH'</code> for a Unix socket), <code>Port</code>, <code>Token</code> (one, or the lines of a tokens file), <code>SyncWrites</code>, <code>AdminToken</code>, <code>BackupRoot</code>, <code>AllowPeers</code> (<code>'uid:N,gid:N'</code>), <code>TlsCert</code> and <code>TlsKey</code>. It prints the lines <code>mvmini-server</code> prints, and SIGINT, SIGTERM, SIGHUP and SIGQUIT stop every service in the process. The folder must not be open embedded at the same time (<code>MV_IN_USE</code>). <code>mvbank</code> runs its own service this way (chapter 14), and <code>server/custom_server.pas</code> calls <code>Serve</code> in <code>MvServe</code> directly, which is what <code>TMvService</code> runs on its thread (chapter 13).</p>
+
+<!-- ================================================================== 11 -->
+<h1 id="ch11"><span class="num">11</span>Behind nginx</h1>
+<p>nginx can stand in front of <code>mvmini-server</code> in two ways, and one nginx can do both:</p>
+<ul>
+<li><b>Stream:</b> nginx passes the binary protocol on, byte for byte, with TLS, limits and logs of its own. The clients are the usual ones and keep everything MV Mini has: locks across calls, transactions, <code>WaitChange</code>. Each still signs in with a token of the server.</li>
+<li><b>The gateway:</b> <code>clients/lua/mvmini_http.lua</code> runs inside nginx (lua-nginx-module, or OpenResty) and turns HTTP and JSON into MV Mini calls, with fields named by the dictionary. Anything that speaks HTTP can use it, a browser or curl. Each request is one short session: no lock or transaction outlives it.</li>
+</ul>
+<p><code>examples/nginx</code> has eight worked setups. Each folder holds a complete <code>nginx.conf</code>, a README and a <code>run.sh</code> that starts the servers and nginx as your own user in a scratch folder (<code>nginx -p</code>, high ports, nothing of the system's nginx), sends real requests with curl and the Python and Lua clients, checks the answers and stops everything again. Certificates, passwords and tokens are made fresh each run. <code>examples/nginx/run-all.sh</code> runs them all.</p>
+<table>
+<tr><th>example</th><th>what it shows</th></tr>
+<tr><td><code>tls-stream</code></td><td>nginx ends TLS for the binary protocol; the server stays on loopback</td></tr>
+<tr><td><code>several-databases</code></td><td>one server per folder, each on its own port and URL path</td></tr>
+<tr><td><code>json-gateway</code></td><td>the gateway's requests and refusals; read-only and read-write locations on their own tokens</td></tr>
+<tr><td><code>access-control</code></td><td>passwords, address lists and client certificates in front of the gateway</td></tr>
+<tr><td><code>web-page</code></td><td>a contacts browser in plain HTML and JavaScript on the gateway</td></tr>
+<tr><td><code>limits</code></td><td>rate (429), concurrency (503), body size (413) and timeouts</td></tr>
+<tr><td><code>unix-socket</code></td><td>nginx to the server over a Unix socket, and the permissions it takes</td></tr>
+<tr><td><code>systemd</code></td><td>units running nginx with an <code>mvmini@</code> instance, ordered and tied together</td></tr>
+</table>
+
+<h2>TLS for the binary protocol</h2>
+<p>The server listens on 127.0.0.1 with no certificate, and nginx's <code>stream</code> module listens with <code>ssl</code> and passes the decrypted bytes on (<code>examples/nginx/tls-stream/nginx.conf</code>):</p>
+<pre class="code"><!--INCLUDE examples/nginx/tls-stream/nginx.conf /stream {/..$--></pre>
+<p>Clients connect to <code>tls:HOST:PORT</code> and trust the CA that signed nginx's certificate, exactly as with the server's own TLS (chapter 10): <code>Db.ConnectTo('tls:dbhost:8102', Token, 'ca.crt')</code>, or <code>MVMINI_TLS_CA</code> for the tools. TLS goes in front of the token, not in place of it: a wrong token is still refused. Use this rather than <code>--tls-cert</code> when nginx already holds and renews your certificates, or when you want its logs and limits in front of the port.</p>
+<p>Two things to know about anything in the middle. <b>The server sees nginx's address,</b> not the client's, so nginx's log is where to see who connected; a <code>--tokens-file</code> with a token per application still tells the audit trail which application it was. And <b>a quiet connection is closed</b> after <code>proxy_timeout</code>, which ends the server's session with its locks and transaction: give it more than the longest <code>WaitChange</code> or pause your clients make.</p>
+
+<h2>The HTTP/JSON gateway</h2>
+<p>In a <code>location</code>, <code>require("mvmini_http").handle{...}</code> answers these, with the ids and file names percent-encoded in the path:</p>
+<pre class="code">GET    /mv/                              {"files":["BOOKS"]}
+GET    /mv/BOOKS?limit=2                 {"ids":["1","2"],"next":"2"}     then ?after=2&amp;limit=2
+GET    /mv/BOOKS?field=AUTHOR&amp;value=...  {"ids":["1","2"]}                 through an index
+GET    /mv/BOOKS/1                       {"_id":"1","TITLE":"The Left Hand of Darkness",
+                                          "TAGS":["fiction","sf"],"ADDED":"03/01/2024"}
+PUT    /mv/BOOKS/6     {"TITLE":...}     the whole record
+PATCH  /mv/BOOKS/6     {"YEAR":"1966"}   only the fields given, under the record's lock
+DELETE /mv/BOOKS/6                       {"deleted":"6"}
+POST   /mv/_call/ACCOUNTS.TRANSFER       ["A1","A2","10000","rent"]  →  {"result":"2"}</pre>
+<ul>
+<li><b>Fields</b> are named by the file's dictionary (a field with no name is its number), and its conversions apply both ways: a <code>D4/</code> date reads as <code>03/01/2024</code> and is written back the same way. <code>?raw=1</code> skips them. A multivalued field is a JSON array, subvalues an array inside it.</li>
+<li><b>Errors</b> come with the HTTP status that fits and the MV status by name: <code>{"error":"...","status":"MV_NOT_FOUND"}</code> with 404, 423 for a lock (after waiting 2 seconds for it), 409, 400 for a bad conversion or a field not in the dictionary, 403, 422 for an extension's own status, 502 when the server cannot be reached.</li>
+<li><b>Connections</b> come from nginx's pool, one per server and token, and each goes back with no lock, transaction or watch left on it.</li>
+<li><b>Options:</b> <code>where</code>, <code>token</code> or <code>token_file</code> (read once per worker; a relative path is under nginx's prefix), <code>prefix</code>, <code>read_only</code> (GET and HEAD only), <code>call = false</code> (no <code>/_call/</code>), <code>raw</code>, <code>timeout</code>, <code>pool_size</code>, <code>idle_ms</code>, <code>dict_ttl</code>, <code>max_limit</code>.</li>
+</ul>
+<p>The gateway signs in with one token for every HTTP client, so <b>give it the narrowest token that will do.</b> In <code>examples/nginx/json-gateway</code> the server has a tokens file with an application each, <code>reader</code>, <code>writer</code> and <code>admin</code>, and nginx serves two locations, neither with the admin token:</p>
+<pre class="code"><!--INCLUDE examples/nginx/json-gateway/nginx.conf /    server {/../return 404/--></pre>
+
+<h2>Who gets in</h2>
+<p>Whoever reaches a gateway location can do what its token may, so nginx's access control is what decides. <code>examples/nginx/access-control</code> shows three kinds, which combine:</p>
+<ul>
+<li><b>A password:</b> <code>auth_basic</code> with a password file, made without Apache's tools by <code>printf 'ann:%s\n' "$(openssl passwd -6 'the password')"</code>. Over TLS only: the password crosses the network with each request.</li>
+<li><b>An address:</b> <code>allow 192.168.1.0/24; deny all;</code>. <code>satisfy all</code> asks for both the address and the password, <code>satisfy any</code> for either.</li>
+<li><b>A client certificate:</b> <code>ssl_verify_client on</code> with the CA that issues them. The certificate's subject can decide more: with <code>map $ssl_client_s_dn $mv_read_only { "CN=example-client" 0; default 1; }</code>, the gateway gets <code>read_only = ngx.var.mv_read_only == "1"</code>, so one certificate may write and the others only read.</li>
+</ul>
+
+<h2>Limits</h2>
+<p><code>limit_req</code> caps the requests a second from one address (429 with <code>limit_req_status 429</code>), <code>limit_conn</code> the requests at once (503), and <code>client_max_body_size</code> the size of a record sent (413). In <code>stream</code>, <code>limit_conn</code> caps the sessions from one address. These come before the server's own limits (512 connections, 16 waiting to sign in, a second's wait after a wrong token). <code>examples/nginx/limits</code> reaches each one: of 20 requests at once, 6 are answered and 14 get 429.</p>
+
+<h2>Several databases, Unix sockets, systemd</h2>
+<ul>
+<li><b>One server per folder.</b> A folder's lock admits one server, so nginx cannot balance load over one folder; several servers means several folders. <code>examples/nginx/several-databases</code> gives each database its own stream port and its own path for the gateway (<code>/library/</code>, <code>/accounts/</code>), with the servers as <code>mvmini@library</code> and <code>mvmini@accounts</code>.</li>
+<li><b>A Unix socket</b> keeps the server off TCP altogether: <code>proxy_pass unix:/run/mvmini/library/mvmini.sock;</code> in <code>stream</code>, <code>where = "unix:/run/mvmini/library/mvmini.sock"</code> for the gateway. nginx's user needs write permission on the socket (be in the server's group) and the server's leave (<code>--allow-gid</code> that group). Keep the token as well: a socket without one admits nginx's user, and through nginx's port that is everyone who reaches it.</li>
+<li><b>systemd:</b> <code>examples/nginx/systemd</code> has <code>mvmini-nginx.service</code>, an nginx of its own with <code>Requires=</code> and <code>After=mvmini@library.service</code> (they start and stop together), and a drop-in for the system's <code>nginx.service</code> with <code>Wants=</code>, so one database stopping does not take every site down. The gateway's token is a copy nginx's user can read, as <code>/etc/mvmini</code> is closed to it.</li>
+</ul>
+
+<!-- ================================================================== 12 -->
+<h1 id="ch12"><span class="num">12</span>Watching for changes</h1>
+<p>A screen that shows today's orders wants to know when one arrives. Polling (re-reading every few seconds) is slow to notice and costs the server all the time. Instead, a session can <b>watch</b> files:</p>
+<pre class="code">Db.Watch('ORDERS');                       { or Watch / Watch('*'): every file }
+repeat
+  Db.WaitChange(30000, Changes);          { waits up to 30 s; '' if nothing happened }
+  for I := 1 to DCount(Changes, FM) do
+  begin
+    One := Part(Changes, FM, I);          { file ] id ] W (written) or D (deleted) }
+    WriteLn(Part(One, VM, 1), ' ', Part(One, VM, 2), ' ', Part(One, VM, 3));
+  end;
+until False;</pre>
+<ul>
+<li><b>A session is told of other sessions' writes,</b> not its own, from the moment it starts watching. Changes wait for it between calls; <code>WaitChange</code> takes them all at once.</li>
+<li><b>The wait is in the server</b> and holds nothing up. It returns as soon as a change arrives.</li>
+<li><b>Notes, not records.</b> A change says which record changed. Read it if you want it: by then it may have changed again, which is why the note doesn't carry the data.</li>
+<li><b>Overflow.</b> If a watcher falls far behind (a megabyte of notes), its notes are replaced by one, <code>*]*]OVERFLOW</code>, meaning "too much changed: look at everything again".</li>
+<li><b>Watchers cost writers little.</b> Each watcher's notes are kept in a buffer of its own, so a write adds a few bytes to each, however much a slow watcher has waiting.</li>
+<li><code>Unwatch(File)</code> stops watching one file, <code>Unwatch</code> all of them; ending the session does too.</li>
+</ul>
+<p>Watching works embedded as well, but there it is only useful between the threads of one program, each with its own session from <code>OpenSession</code>. In practice it's a service feature. In a Lazarus program, wait in a thread of its own and hand each change to the main thread with <code>Synchronize</code> or <code>Queue</code>.</p>
+
+<!-- ================================================================== 13 -->
+<h1 id="ch13"><span class="num">13</span>Extensions and hooks</h1>
+<p>Sometimes several steps belong in the server:</p>
+<ul>
+<li>to save round trips;</li>
+<li>to keep a rule in one place;</li>
+<li>to let clients do an operation without letting them write the files directly.</li>
+</ul>
+<p>An <b>extension</b> is a Pascal function compiled into your own server. Clients call it by name, in any language. It is linked in the way a C extension is linked into PostgreSQL. When a new build is too much, write the command in Lua instead (see "Commands in Lua" below). The client calls it the same way.</p>
+
+<h2>Writing one</h2>
+<p>A handler receives a <code>TMvDatabase</code> already bound to the <i>calling</i> session, with every call a client has, so its locks are the caller's and the mandatory-lock rules apply to it as to any client. It also receives the call's arguments (a dynamic array), a result to fill in, and a message for errors. <code>RegisterExtension</code>, in <code>MvExt</code>, gives it a name:</p>
+<pre class="code"><!--INCLUDE extensions/orders.pas--></pre>
+
+<h2>A second one: a transfer in one round trip</h2>
+<p><code>extensions/accounts.pas</code> moves money between two accounts. It shows the full pattern for a change to several records: lock them in a fixed order, check, then write them all in one transaction, so even a crash can't leave the money half moved. Called inside the caller's own transaction, it works in that one and leaves the commit to the caller. <code>mvbank --server-side</code> uses it (chapter 14).</p>
+<pre class="code"><!--INCLUDE extensions/accounts.pas /{ A failed transfer/../procedure Register;/--></pre>
+
+<h2>A third one: searching on the server</h2>
+<p><code>extensions/search.pas</code> registers <code>SEARCH.CONTAINS</code> and <code>SEARCH.COUNT</code>: find the records with some text, in any case, in some fields or all of them, without an index. The records are read on the server a page at a time with <code>SelectPage</code> and <code>ReadMany</code>, so they never cross the network; only the ids do.</p>
+<pre class="code">Db.CallExtension('SEARCH.CONTAINS', Join(['CUSTOMERS', 'zürich', '2,3', '50']), Ids);
+{ file, text, fields (commas between; '' every field), most ids to return }</pre>
+<p>This is the honest answer to "but I want a query": write it, in Pascal, once, as an extension, and it runs beside the data.</p>
+
+<h2>Building a server with it</h2>
+<pre class="code"><!--INCLUDE server/custom_server.pas--></pre>
+<p><code>build.sh</code> builds it as <code>bin/custom-server</code>, with <code>extensions/</code> on its unit path. It serves exactly what <code>mvmini-server</code> does, plus the commands its units register and the hook <code>BookKeys</code> sets. Your own server is the same few lines with your own units in its <code>uses</code>; or use <code>TMvService</code> (chapter 10) to serve from a program that does other things too.</p>
+
+<h2>Calling it</h2>
+<pre class="code">St := Db.CallExtension('ORDERS.POST', Join([Cust, Item, IntToStr(Qty)]), OrderId);
+if St = OUT_OF_STOCK then WriteLn(Db.LastError);              { 'only 1 of W1 in stock' }
+Db.ListExtensions(Names);                                     { 'ORDERS.POST' ... }</pre>
+<p>Embedded programs can use extensions too. Call the unit's <code>Register</code> before <code>Open</code>, and <code>CallExtension</code> runs the handler in the program itself, as the calling session.</p>
+
+<h2>Rules</h2>
+<ul>
+<li>Return an <code>MV_</code> status, or a status of your own from <code>MV_USER</code> (1000) up, and document what it means. The text you put in <code>Msg</code> becomes the client's <code>LastError</code>.</li>
+<li>Each <code>TMvDatabase</code> call inside the handler is atomic, but the handler as a whole is not. Lock what you change, as <code>PostOrder</code> does.</li>
+<li>Handlers are trusted code, run on the calling connection's thread. One that loops forever holds up its client. <b>An exception is caught:</b> a handler that raises one (a bad <code>StrToInt</code>, a nil pointer) fails its command with <code>MV_EXTENSION_FAILED</code> and the exception's message, the server says so in one line, and the session and the server go on. The session's locks and transaction stay as the handler left them, so clean up before you raise, or don't raise.</li>
+<li>A handler may use transactions, <code>ReadMany</code>, <code>SelectPage</code> and everything else a client can. It runs as the caller's session, so a transaction it leaves open is the caller's: commit or roll back before returning, unless it was the caller's to begin with.</li>
+<li>Register handlers at start-up, before <code>Serve</code> or <code>Open</code>. Names are 1–64 letters, digits, <code>_ . -</code>, starting with a letter, matched in any case.</li>
+</ul>
+
+<h2>Commands in Lua</h2>
+<p><code>mvmini-server DATA --lua-dir DIR</code> makes each <code>NAME.lua</code> in DIR a set of commands with no new build. The file returns a table of functions, and each one becomes <code>NAME.FUNCTION</code>. A function gets the calling session as <code>db</code>, with the Lua client's calls (<code>db:read_u</code>, <code>db:write</code>, <code>db:transaction</code> ...), and the arguments. It returns the result, or <code>nil, message, status</code>. Here is <code>ACCOUNTS.TRANSFER</code> again, in Lua:</p>
+<pre class="code"><!--INCLUDE extensions/lua/accounts.lua /local INSUFFICIENT/..$--></pre>
+<p><code>mvbank --server-side</code> runs through it on a plain <code>mvmini-server --lua-dir extensions/lua</code>, about as fast as through the Pascal version.</p>
+<ul>
+<li><b>Each session has its own Lua state.</b> It is made at the session's first Lua call and closed when the session ends. Sessions run Lua in parallel, with nothing shared. A script's top-level variables last between one session's calls.</li>
+<li><b>The limits:</b>
+<ul>
+<li>A call may run <code>--lua-max-steps</code> instructions (default 100 million, about a second), counted inside <code>pcall</code> and coroutines too, so a script cannot get round it (and may not give a table a <code>__gc</code> finalizer, which would run uncounted).</li>
+<li>A session's Lua may use <code>--lua-max-mb</code> of memory (default 64).</li>
+<li>A call past either limit fails with <code>MV_EXTENSION_FAILED</code>, and the session and the server go on.</li>
+<li>A bad script cannot take the server down.</li>
+</ul></li>
+<li><b>The sandbox:</b> scripts have no <code>io</code>, <code>debug</code>, <code>os.execute</code>, binary chunks or C modules. <code>require</code> finds only <code>.lua</code> files in the script folder and the client folder; a file whose name starts with <code>_</code> is such a helper, not a command set.</li>
+<li><b>Errors at start-up:</b> a script that does not load, an entry of the folder that can't be read, or a command with a compiled extension's name, stops the server at start-up with the reason.</li>
+<li><b>Where the Lua files come from:</b> the server needs <code>mvserver.lua</code>, <code>mvmini.lua</code> and <code>mvrec.lua</code> from <code>clients/lua</code>. It finds them by itself where <code>install.sh</code> put them, or beside <code>bin/</code> in the source tree; <code>--lua-path DIRS</code> names other folders.</li>
+<li>Embedded programs, and programs that run a <code>TMvService</code>, call <code>EnableLua(Dir, LibPath, ErrMsg)</code> in <code>MvEmbedded</code> before <code>Open</code> or <code>Start</code>.</li>
+<li>The server needs Lua 5.4 (<code>liblua5.4.so.0</code>), and loads it only with <code>--lua-dir</code>.</li>
+</ul>
+<p><code>clients/lua/README.md</code> has the details.</p>
+
+<h2>Write hooks</h2>
+<p>An extension runs when a client asks for it. A <b>hook</b> runs on every write of a file, whoever writes it: every program, every session, embedded or through the service, inside transactions too. It's the place for a rule that must never be skipped.</p>
+<pre class="code">RegisterHook('BOOKS', @BeforeBook, @AfterBook);      { MvEmbedded; either may be nil; '*': every file }
+Db.RegisterHook('BOOKS', @BeforeBook, @AfterBook);   { this embedded database only, after Open }</pre>
+<p><code>RegisterHook</code> covers every database the process opens or serves: call it at start-up. <code>TMvEmbeddedDb.RegisterHook</code> and <code>UnregisterHook</code> cover one embedded database; a write runs its hooks first, then the process's. Hooks run where the writes are stored, so on a connected <code>TMvDatabase</code> these answer <code>MV_BAD_ARGUMENT</code>, and the process's hooks of a client program never run: register them in the server program.</p>
+<pre class="code">function BeforeBook(const AFile, Id, OldRec: string; var NewRec: string; Deleting: Boolean;
+                    var Msg: string): LongInt;
+procedure AfterBook(const AFile, Id, OldRec, NewRec: string; Deleting: Boolean);</pre>
+<ul>
+<li>The <b>before</b> hook gets the file, the id, the record as it is (<code>''</code> for a new one), the record about to be written (which it may change) and whether this is a delete. It returns <code>MV_OK</code>, or any other status and a message to refuse the write: the writer gets <code>MV_REFUSED</code> and the message.</li>
+<li>The <b>after</b> hook is told of the write once it is stored: for derived bookkeeping in memory, counters, logging.</li>
+<li><b>Hooks run inside the engine,</b> holding it. They must be quick, and must not call a <code>TMvDatabase</code> (that would wait for the engine forever). They see and change only the record they are given. Work that needs other records belongs in an extension.</li>
+<li><b>An exception is caught.</b> From a before hook it refuses the write (<code>MV_REFUSED</code>, with the exception's message); from an after hook it is ignored, since the write is stored already.</li>
+</ul>
+<p><code>extensions/bookkeys.pas</code> is the hook the library program would want: it refuses a book without a title, and keeps field 8 as the authors in upper case so the author index can find them in any case. With it registered, no client has to remember either rule.</p>
+<pre class="code"><!--INCLUDE extensions/bookkeys.pas--></pre>
+
+<!-- ================================================================== 14 -->
+<h1 id="ch14"><span class="num">14</span>The example programs</h1>
+<p>The release has twelve programs, in <code>programs/</code>, built into <code>bin/</code>, and an embedded example in <code>examples/</code>. The first ones are small, about a page each. Four are larger, and one is a benchmark.</p>
+<table>
+<tr><th>Program</th><th>Shows</th></tr>
+<tr><td><code>hello [WHERE]</code></td><td>open, write, read (chapter 3)</td></tr>
+<tr><td><code>marks</code></td><td>the dynamic-array functions (chapter 4)</td></tr>
+<tr><td><code>dates</code></td><td>conversions (chapter 9)</td></tr>
+<tr><td><code>dump WHERE FILE</code></td><td>listing a file through its dictionary</td></tr>
+<tr><td><code>counter [N] [WHERE]</code></td><td>the lock pattern</td></tr>
+<tr><td><code>example-client [WHERE]</code>, <code>contacts [WHERE]</code></td><td>a client's first steps; a dictionary, named fields and an index on a multivalued field</td></tr>
+<tr><td><code>library WHERE</code></td><td>a small application: multivalued and associated fields, indexes, locks, dates</td></tr>
+<tr><td><code>mvcsv import|export WHERE FILE …</code></td><td>moving data in and out: CSV, JSON, the dictionary, conversions</td></tr>
+<tr><td><code>mvdict WHERE FILE …</code></td><td>building and maintaining a dictionary from the command line</td></tr>
+<tr><td><code>mvbank [options]</code></td><td>many threads and sessions at once; a load test that checks its own result; transfers on the client or in an extension</td></tr>
+<tr><td><code>bench [N] [WHERE]</code></td><td>times the common operations, to compare one version with the next</td></tr>
+<tr><td><code>embedded</code></td><td>the embedded example of chapter 3</td></tr>
+</table>
+<p>Wherever a program takes <code>WHERE</code>, it is a folder (embedded), <code>HOST:PORT</code>, <code>tls:HOST:PORT</code> or <code>unix:/PATH</code> (the service, with the token from <code>MVMINI_TOKEN</code> and, for TLS, the certificate to trust from <code>MVMINI_TLS_CA</code>), as chapter 3 explains. The same programs exist in Python and in tiko, with the same output (chapter 15).</p>
+
+<h2>dump</h2>
+<p><code>dump</code> prints each record field by field. When the file has a dictionary, it labels each field with its name and shows it through its output conversion. Here it is on hello's file, which has no dictionary:</p>
+<pre class="out"><!--INCLUDE out/dump.txt--></pre>
+
+<h2>counter</h2>
+<pre class="code"><!--INCLUDE programs/counter.pas--></pre>
+<p>Five copies run at once against one server, each adding 200:</p>
+<pre class="out"><!--INCLUDE out/counter.txt--></pre>
+<p>The copies interleave, so no copy's last value need be a multiple of 200, but the total is exactly 1000. The same five copies with <code>ReadU</code> changed to <code>Read</code> (no lock) ended at <b>300</b> in one run: 700 of the 1000 increments were lost, each overwritten by another copy that had read the same old value.</p>
+
+<h2>library</h2>
+<p>A library catalog with members and loans. It reads one command per line, either typed or piped in from a script:</p>
+<table>
+<tr><th>Command</th><th>Does</th></tr>
+<tr><td><code>addbook TITLE | AUTHOR; AUTHOR | YEAR | ISBN | COPIES</code></td><td>catalogs a book (refuses a duplicate ISBN, found through its index)</td></tr>
+<tr><td><code>addmember NAME | EMAIL</code></td><td>adds a member (refuses a duplicate email, found through its index)</td></tr>
+<tr><td><code>books</code>, <code>members</code>, <code>show ID</code>, <code>member ID</code></td><td>lists and details</td></tr>
+<tr><td><code>author NAME</code>, <code>isbn ISBN</code></td><td>index lookups; author matches in any case</td></tr>
+<tr><td><code>lend BOOK MEMBER [DAYS]</code>, <code>return BOOK MEMBER</code></td><td>loans, under locks</td></tr>
+<tr><td><code>overdue [MM/DD/YYYY]</code></td><td>what is late, as of today or a date</td></tr>
+</table>
+<h3>Its files</h3>
+<table>
+<tr><th>File</th><th>Fields</th></tr>
+<tr><td>BOOKS</td><td>1 title · 2 authors (mv) · 3 year · 4 ISBN (indexed) · 5 copies · 6 borrowers (mv) · 7 due dates (mv, associated with 6, <code>D4/</code>) · 8 authors in upper case (mv, indexed)</td></tr>
+<tr><td>MEMBERS</td><td>1 name · 2 email (indexed) · 3 books on loan (mv)</td></tr>
+</table>
+<p>A loan is recorded twice: in the book (who has it, and until when) and in the member (which books they have). Lending changes both records, so it locks both, always book first:</p>
+<pre class="code"><!--INCLUDE programs/library.pas /function LockBoth/../procedure ReturnBook/--></pre>
+<p>A session, as a piped script (dates are relative to the day the book was built):</p>
+<pre class="out"><!--INCLUDE out/library.txt--></pre>
+<p>Two copies of the program connected to one server and lending the last copy of a book at the same moment: one gets it and the other is told every copy is out. The locks make the check and the change a single step. The Python and tiko versions of library work on the same files, so they can be the other copy.</p>
+
+<h2>mvcsv</h2>
+<p>Moves data between CSV files and MV Mini files.</p>
+<p><b><code>import</code></b> reads RFC 4180 CSV: quoted cells, <code>""</code> inside quotes, commas and line breaks inside quotes, CRLF or LF line ends, and a UTF-8 byte-order mark. The first row names the columns.</p>
+<ul>
+<li>One column is the record id (<code>--key N</code>, default 1; <code>--key 0</code> numbers the records). The others become fields 1, 2, … in order.</li>
+<li>A cell holding <code>;</code> becomes several values (<code>--mv</code> picks another separator; <code>--sv</code> splits values into subvalues).</li>
+<li>A dictionary entry is made for each column, unless one already exists.</li>
+<li>With <code>--iconv</code>, each cell goes through its field's input conversion, and rows that don't convert are reported and skipped.</li>
+</ul>
+<p><b><code>export</code></b> writes CSV, or one JSON object per line with <code>--json</code>. Values go through the output conversions (<code>--raw</code> turns that off). Multivalued fields become <code>;</code>-joined cells, or JSON arrays.</p>
+<pre class="out"><!--INCLUDE out/mvcsv.txt--></pre>
+<p>What the import stored:</p>
+<pre class="out"><!--INCLUDE out/mvcsv-dump.txt--></pre>
+<p>An export followed by an import gives back identical data. With a <code>D4/</code> conversion on BORN and <code>--iconv</code>, the dates are stored as day numbers (12/10/1815 is day −55538) and shown as dates again on export.</p>
+<p>The CSV and JSON code mvcsv uses is in <code>MvMini</code>, for any program: <code>ParseCsv(Text, Rows)</code> (each row's cells with IM between them), <code>CsvCell</code>, <code>CsvLine(Cells)</code>, <code>JsonString</code>, <code>JsonField</code> (a field as a string or nested arrays) and <code>RecordToJson(Id, Rec, Names)</code>.</p>
+
+<h2>mvdict</h2>
+<p>Every dictionary call of chapter 9 on the command line: <code>list</code>, <code>define</code>, <code>remove</code>, <code>rename</code>, <code>conv</code>, <code>describe</code>, <code>export</code>, <code>import</code>, <code>copy</code>, <code>clear</code> and <code>check</code>. Here it tidies the dictionary mvcsv made above. Giving BORN a date conversion and then running <code>check</code> shows what the conversion would make of the data: the dates were imported as text (without <code>--iconv</code>), so they aren't day numbers, and <code>check</code> says so, record by record. <code>check</code> exits 1 when it finds problems, so a script can stop there.</p>
+<pre class="out"><!--INCLUDE out/mvdict.txt--></pre>
+
+<h2>mvbank</h2>
+<p>A load test that proves its own result.</p>
+<ul>
+<li><b>Setup:</b> <i>N</i> accounts start with $1,000.00 each.</li>
+<li><b>Workers:</b> threads, each with its own connection, move random amounts between random pairs of accounts. Each transfer locks both accounts (the lower id first), checks the balance, writes a ledger record and both accounts.</li>
+<li><b>Auditor:</b> a thread that keeps summing the balances, reading all of them in one <code>ReadMany</code>.</li>
+<li><b>The check:</b> at the end the total must be unchanged, and the ledger must hold exactly one record per transfer. The program exits 1 if either fails.</li>
+</ul>
+<p>With no <code>--connect</code> it runs a service inside itself with <code>TMvService</code> (chapter 10), with a random token of its own and the accounts extension registered, so a single command runs the whole test:</p>
+<pre class="code"><!--INCLUDE programs/mvbank.pas /if Where = '' then/../  else/--></pre>
+<p>Each worker is a <code>TThread</code> with its own <code>TMvDatabase</code>. A transfer done on the client:</p>
+<pre class="code"><!--INCLUDE programs/mvbank.pas /if Src < Dst then/../    Db.Close;/--></pre>
+<pre class="out"><!--INCLUDE out/mvbank.txt--></pre>
+<p>The auditor's "half done" count isn't an error. Its <code>ReadMany</code> reads every balance at one moment, but each client-side transfer is three separate writes, so some of those moments fall between them: money that has left one account and not yet arrived in the other. That's the sidebar in chapter 6, measured. The transfers themselves, which <i>do</i> lock, never lose a cent: with 30 workers fighting over 3 accounts the total still comes out exact.</p>
+<p>With <code>--server-side</code> each transfer is one call of <code>ACCOUNTS.TRANSFER</code> (chapter 13), which locks, checks and commits a transaction on the server:</p>
+<pre class="code"><!--INCLUDE programs/mvbank.pas /if ServerSide then/../if Src < Dst then/--></pre>
+<pre class="out"><!--INCLUDE out/mvbank-server.txt--></pre>
+<p>Now the auditor never catches a transfer half done, because each one is stored as a whole. And it takes one round trip instead of six. Against a server of your own, <code>--connect WHERE</code>: <code>custom-server</code> has the extension built in, and <code>mvmini-server --lua-dir extensions/lua</code> has it in Lua.</p>
+<p>The speed it reports is for a full transfer: two locks, three writes and an id. It depends on the machine, on syncing (mvbank's built-in service doesn't sync each write; a server with syncing on is bounded by the disk's flush time), and on whether the client and the server share a machine.</p>
+
+<h2>bench</h2>
+<p><code>bench [N] [WHERE]</code> times the common operations on <i>N</i> records (20,000 by default): writes with and without syncing, commits, reads, <code>ReadU</code> and <code>Write</code>, <code>ReadMany</code>, <code>SelectAll</code> and <code>SelectPage</code>, building indexes, <code>Find</code> and <code>FindRange</code>, <code>NextId</code>, <code>Compact</code> and reopening. Each line gives the operation, how many, the time and the rate. Run it on an idle machine a few times and keep the best of each line. The Python and tiko benches take the same steps, so the clients can be compared too.</p>
+<p>Where the disk's flush sets the pace, a synced write costs what one flush costs, whatever the server does; group commit lets many sessions share one flush. Plain reads and writes, listing, index work and opening a folder are bound by the engine, and <code>bench</code> (chapter 14) times each of them.</p>
+
+<h2>A Lazarus browser</h2>
+<p><code>lazarus/mvbrowser</code> is a small Lazarus program built on the <code>mvmini_client</code> package: pick a file, then a record, and it shows the fields by their dictionary names, through their output conversions. Edit a value and Save writes it back under the record's lock, through the field's input conversion. New and Delete add and remove records. <code>mvbrowser [WHERE [FILE [ID]]]</code> connects at once. Here it is on the <code>contacts</code> example's file:</p>
+<p><img src="mvbrowser.png" alt="The MV Mini browser showing a CONTACTS record: NAME, CITY, PHONES and BORN" style="max-width:100%; border:1px solid #ccc"></p>
+<p>Its controls are made in code in <code>FormCreate</code>, so <code>mainform.pas</code> reads top to bottom without the form designer. Open <code>mvbrowser.lpi</code> in the IDE, or build it with <code>lazbuild lazarus/mvbrowser/mvbrowser.lpi</code> (<code>build.sh</code> does when <code>lazbuild</code> is there).</p>
+
+<!-- ================================================================== 15 -->
+<h1 id="ch15"><span class="num">15</span>Clients in other languages</h1>
+<p>Every language reaches MV Mini the same way: through <code>mvmini-server</code>, over the wire protocol of appendix A. Each client has the same calls with the same arguments and status codes, named in its language's way, and the record functions and conversions run in the client with the same answers. Each has the example programs too, with the same output as the Pascal ones; library, counter and mvbank in any language share files and locks, so a Pascal <code>counter</code>, a Python one and a tiko one can run against one server at once, and none of them loses an increment. <code>install.sh</code> installs them.</p>
+
+<h2>Python</h2>
+<p><code>clients/python/mvmini.py</code> is a client in one file of standard-library Python (3.8 or later), with the calls in snake case. Failures raise <code>mvmini.MvError</code> (with <code>.status</code> and <code>.message</code>, and subclasses such as <code>NotFound</code> and <code>Locked</code>), records are <code>str</code>, and lists of ids are lists.</p>
+<pre class="code">import mvmini
+with mvmini.connect("tls:dbhost:7171", token, ca_file="server.crt") as db:
+    db.write("CUSTOMERS", "1", mvmini.join(["Ann Lee", "Paris"]))
+    print(mvmini.extract(db.read("CUSTOMERS", "1"), 2))
+    with db.transaction():                        # all or nothing
+        db.write("CUSTOMERS", "2", "Bob")</pre>
+<p><code>clients/python/programs/</code> has the example programs in Python, and after <code>install.sh</code> they are the commands <code>mvmini-py-hello</code>, <code>mvmini-py-library</code> and so on. <code>clients/python/README.md</code> has the rest.</p>
+
+<h3>A folder in your Python program</h3>
+<p><code>mvmini.open_folder(path)</code> opens a data folder in the Python program's own process, with no server, the way <code>TMvEmbeddedDb</code> does in Pascal. It returns the same <code>Database</code> as <code>connect()</code>, with the same calls, answers and errors, so code written for one works with the other:</p>
+<pre class="code">import mvmini
+with mvmini.open_folder("./data") as db:          # made if missing
+    db.create_file("CUSTOMERS")
+    db.write("CUSTOMERS", "1", mvmini.join(["Ann Lee", "Paris"]))
+    print(mvmini.extract(db.read("CUSTOMERS", "1"), 2))</pre>
+<p>It runs the engine through <code>libmvmini.so</code> (appendix C), which <code>./build.sh</code> makes and <code>install.sh</code> puts beside <code>mvmini.py</code>; <code>connect()</code> never needs it. One program owns a folder, as always: while it is open, a server or another program gets <code>MV_IN_USE</code>. For another thread, <code>db.open_session()</code> gives another session on the same open folder. A call takes about half the time it takes through a local server (a read: 6 against 12 microseconds). The Python programs take a folder as <code>WHERE</code> too, by the rules of chapter 3. Extension and Lua commands, and write hooks, need a server or a Pascal program.</p>
+
+<h2>Lua</h2>
+<p><code>clients/lua/mvmini.lua</code> is a client for Lua 5.1–5.4 and LuaJIT, through LuaSocket (and LuaSec for TLS), or inside nginx through its cosockets with a connection pool. Errors come back as <code>nil, message, status</code>, and <code>db:transaction(function(d) ... end)</code> commits, or rolls back on an error.</p>
+<pre class="code">local mvmini = require "mvmini"
+local db = assert(mvmini.connect("tls:dbhost:7171", { token = token, ca_file = "server.crt" }))
+print(mvmini.extract(assert(db:read("CUSTOMERS", "1")), 2))</pre>
+<p>The same folder holds the two other places Lua works with MV Mini: <code>mvserver.lua</code>, what a server-side Lua command sees (chapter 13), and <code>mvmini_http.lua</code>, the HTTP/JSON gateway for nginx (chapter 11). <code>clients/lua/README.md</code> covers all three.</p>
+
+<h2>tiko</h2>
+<p>MV Mini began in tiko, and tiko is now one of its client languages. <code>clients/tiko/mvmini</code> is a tiko module with the whole <code>Database</code> API of MV Mini 0.2, every call made by the server, so a tiko program written for MV Mini 0.2 that connected to a server compiles unchanged:</p>
+<pre class="code">#import "vendor/mvmini"
+dim as mvmini.Database db
+if( db.ConnectTo( "127.0.0.1:7171", environ( "MVMINI_TOKEN" ) ) &lt;&gt; mvmini.MV_OK ) then
+    print db.LastError( ) : end 1
+end if
+dim as string rec
+db.Read( "CUSTOMERS", "1", rec )
+print mvmini.Extract( rec, 2 )</pre>
+<p>What it does not have is the embedded engine: <code>Open</code>, <code>OpenSession</code>, <code>RegisterHook</code>, <code>Serve</code>, <code>RegisterExtension</code> and <code>EnableLua</code> belong to the server now. A tiko program that opened a folder connects to a server instead, and its hooks and extensions move into the server, as Pascal units or Lua scripts. <code>clients/tiko/install-into-tiko.sh</code> puts the module into the tiko toolchain as <code>vendor/mvmini</code>; <code>clients/tiko/programs/</code> has the example programs in tiko, which take <code>HOST:PORT</code>, <code>tls:HOST:PORT</code> or <code>unix:/PATH</code>; <code>install.sh</code> installs both when it finds a tiko toolchain, the programs as <code>mvmini-tiko-hello</code>, <code>mvmini-tiko-library</code> and so on. <code>clients/tiko/README.md</code> has the rest.</p>
+
+<h2>A client of your own</h2>
+<p>Appendix A is the whole protocol. <code>clients/python/mvmini.py</code> is the shortest complete example of it, and the <code>CMD_</code> and <code>MV_</code> constants in <code>mvmini/mvmini.pas</code> are the numbers every client must agree with (the tiko client's tests check that they do).</p>
+
+<!-- ================================================================== 16 -->
+<h1 id="ch16"><span class="num">16</span>Storage, safety and operations</h1>
+
+<h2>The folder</h2>
+<table>
+<tr><th>File</th><th>Holds</th></tr>
+<tr><td><code>mvmini.lock</code></td><td>the owner's exclusive OS lock: one program per folder</td></tr>
+<tr><td><code>_catalog.mvf</code></td><td>the files, their indexes, dictionaries, limits and sync settings; the sequences; the audit setting; the folder's format number</td></tr>
+<tr><td><code><i>NAME</i>.mvf</code></td><td>one per file: its records</td></tr>
+<tr><td><code>_journal.mvj</code></td><td>only while a transaction that writes to several files is being stored (chapter 7)</td></tr>
+<tr><td><code>server.token</code></td><td>the token <code>mvmini-server</code> made, when it was given none (chapter 10)</td></tr>
+</table>
+<p>Everything MV Mini creates is its owner's alone, whatever the umask: the folder and backup folders are 0700 and every file 0600. For an embedded database these modes are the whole of its access control. Files are opened so that no program the server might start inherits them.</p>
+<p>The catalog records the folder's format. A folder written by a newer MV Mini is refused with <code>MV_VERSION</code> instead of being misread. Appendix B has the layout of every file, byte by byte.</p>
+<p>The format is stable: a folder written by an earlier MV Mini 0.2 opens unchanged, and the other way round.</p>
+
+<h2>The log</h2>
+<p>Each <code>.mvf</code> is an <b>append-only log</b>. Every write or delete adds one entry: a header (the tag <code>MVR1</code>, the operation, the lengths and a CRC-32) and then the id and the record. Nothing is ever overwritten in place. When a file is opened, MV Mini reads its log once and keeps, for each id, where its latest copy is and how long it is. Reads then go straight to that copy.</p>
+<p>A file is grown ahead of its writes, from 64 KB to 16 MB at a time, and the space after the log is zeros. A synced write then doesn't change the file's size, which makes it about twice as fast. <code>Stats</code> and <code>FileInfo</code> count only the log.</p>
+
+<h2>Crashes</h2>
+<ul>
+<li>A write is acknowledged only after its entry is appended and, with syncing on (the default), flushed to the disk. Through the server, the writes of many sessions share their flushes (chapter 10), but none is acknowledged before its flush.</li>
+<li>A crash or power cut can therefore damage only an entry that was never acknowledged, and only at the end of the log. On the next open, the CRC finds it and it is cut off. The file then holds exactly the writes that completed.</li>
+<li>Damage with good entries after it isn't a torn write, so it isn't cut off: the file is left alone and opening it answers <code>MV_CORRUPT</code>. Restore it from a backup. A data file that has gone missing is reported the same way, never made again empty.</li>
+<li>If a flush fails, the entry is cut off again and that file refuses writes until the database is opened again. Through the server the database stops (<code>MV_IO</code>), so no session is told a write is safe that isn't.</li>
+<li><code>--no-sync</code> (or <code>Open(Folder, False)</code>) skips the flush. That's much faster, but the last moments of writes can be lost in a power cut. They are still safe if only the program crashes. <code>SetFileSync</code> makes the same choice for one file.</li>
+<li>A transaction's writes are grouped or journaled first, so a crash leaves all of them or none. If the disk fails during a commit, after the journal is written, the database stops and answers <code>MV_IO</code> until it is opened again (chapter 7). A journal that is damaged, or whose lengths don't add up, is thrown away whole; it never stops the folder from opening.</li>
+</ul>
+
+<h2>Compaction</h2>
+<p>Old copies of changed and deleted records stay in the log until the file is compacted. <code>Compact(File)</code> writes the live records to a new file, flushes it and swaps it in atomically, so a crash in the middle leaves the old file whole. A file is also compacted on its own, when it's opened or after a write, once it's over 1 MiB and more than half of it is dead.</p>
+
+<h2>Backups</h2>
+<p><code>Db.Backup(Folder)</code> copies the whole database into a new folder while it runs. It notes how long each file is at one moment and copies exactly that much, so the copy is consistent across files, and writes go on while it copies. The copy is made in <code>Folder.partial</code> and renamed to <code>Folder</code> when it is whole and flushed. The folder is on the machine the database is on, and must not exist yet. A server started with <code>--backup-dir</code> takes only a plain folder name, made inside that directory (chapter 10). The copy is an ordinary database folder: open it, serve it, or archive it.</p>
+<pre class="code">Db.Backup('/backup/mvmini-' + FormatDateTime('yyyymmdd', Date));</pre>
+<p>Without it: stop the server (or close the embedded program) and copy the folder.</p>
+
+<h2>The audit trail</h2>
+<p><code>SetAudit('AUDIT')</code> makes the database record every later write and delete, of every other file, as a record of the file <code>AUDIT</code> (which you create): 1 date · 2 time (both internal, for <code>D</code> and <code>MTS</code>, in the server's time zone) · 3 session · 4 <code>W</code> or <code>D</code> · 5 file · 6 id · 7 who: <code>tcp</code> or <code>tls</code> and the client's address with <code>data</code> or <code>admin</code> (and the application's name, with a tokens file), <code>unix</code> with the user and process, <code>embedded</code>, or <code>journal replay</code>. The ids count up from 1. <code>SetAudit('')</code> turns it off and <code>GetAudit</code> says which file it is. The audit file is an ordinary file: index field 5 to see a file's history, and delete old records when you no longer need them (with an admin token, only admin sessions may; no client may write to it).</p>
+
+<h2>Sizes and memory</h2>
+<ul>
+<li><b>Records</b> stay on disk. In memory are each id's position and the indexes.</li>
+<li><b>A record</b> can be up to about 256 MB, and a wire message up to 300 MB. Records of a few kilobytes are the sweet spot.</li>
+<li><b>A connection</b> costs the server a thread and a few kilobytes while it is idle; its buffer grows only for the messages it is sent.</li>
+<li><b>Opening a file</b> reads its whole log once, so the time to open grows with the file's size on disk. Compaction keeps that size close to the live data. A folder of 200,000 records with an index opens in about half a second.</li>
+</ul>
+
+<!-- ================================================================== 17 -->
+<h1 id="ch17"><span class="num">17</span>Reference</h1>
+
+<h2>TMvDatabase (unit MvMini) and TMvEmbeddedDb (unit MvEmbedded)</h2>
+<table>
+<tr><th>Call</th><th>Notes</th></tr>
+<tr><td><code>TMvEmbeddedDb.Open(Folder [, SyncWrites = True])</code></td><td>embedded; makes the folder if needed; <code>MV_IN_USE</code> if another program owns it</td></tr>
+<tr><td><code>TMvEmbeddedDb.OpenSession(Owner)</code></td><td>embedded: another session on <code>Owner</code>'s database (chapter 10)</td></tr>
+<tr><td><code>TMvEmbeddedDb.RegisterHook(File, @Before [, @After])</code> <code>UnregisterHook(File)</code></td><td>hooks for this embedded database; <code>MV_BAD_ARGUMENT</code> when connected (chapter 13)</td></tr>
+<tr><td><code>Connect(Host [, Port = 7171 [, Token [, TimeoutMs = 5000]]])</code></td><td>through the service; Host may be <code>'unix:/path'</code>; <code>MV_DENIED</code> for a wrong token</td></tr>
+<tr><td><code>ConnectTo(Where [, Token [, CaFile [, TimeoutMs]]])</code></td><td><code>Connect</code> from <code>'HOST:PORT'</code>, <code>'tls:HOST:PORT'</code> or <code>'unix:PATH'</code></td></tr>
+<tr><td><code>ConnectEnv([Where])</code></td><td>as the tools: Where, else <code>$MVMINI_WHERE</code>, else 127.0.0.1:7171; the token from <code>$MVMINI_TOKEN</code>, roots from <code>$MVMINI_TLS_CA</code></td></tr>
+<tr><td><code>UseTls([CaFile [, ServerName]])</code></td><td>before <code>Connect</code>: TCP connections use TLS (chapter 10)</td></tr>
+<tr><td><code>Reconnect</code> <code>Ping</code> <code>ServerVersion</code></td><td>chapter 10</td></tr>
+<tr><td><code>Close</code></td><td>ends this session and releases its locks; also done by <code>Free</code>. An embedded database closes with its last session</td></tr>
+<tr><td><code>IsOpen</code> <code>IsRemote</code> <code>LastError</code> <code>LastStatus</code></td><td></td></tr>
+<tr><td><code>CreateFile</code> <code>DeleteFile</code> <code>ListFiles</code> <code>Compact</code> <code>SetLimits</code> <code>SetFileSync</code> <code>FileInfo</code></td><td>chapter 5</td></tr>
+<tr><td><code>Read</code> <code>ReadU(…, WaitMs)</code> <code>Write</code> <code>WriteU</code> <code>DeleteRecord</code> <code>Exists</code> <code>ReadV</code> <code>WriteV</code></td><td>chapters 5, 6</td></tr>
+<tr><td><code>ReadArray</code> <code>WriteArray</code> <code>ReadMany</code> <code>WriteMany</code></td><td>chapters 4, 5</td></tr>
+<tr><td><code>ReadStamp(File, Id, Rec, Stamp)</code> <code>WriteIf(File, Id, Rec, Stamp)</code></td><td>chapter 6</td></tr>
+<tr><td><code>SelectAll(File, Ids)</code> <code>SelectPage(File, After, N, Ids)</code> <code>Count(File, N)</code> <code>NextId(File, Id)</code></td><td>chapter 5</td></tr>
+<tr><td><code>NextSeq(Name, Value)</code> <code>SetSeq(Name, Value)</code></td><td>chapter 5</td></tr>
+<tr><td><code>BeginTransaction</code> <code>Commit</code> <code>Rollback</code> <code>InTransaction</code></td><td>chapter 7</td></tr>
+<tr><td><code>Lock(File, Id [, WaitMs])</code> <code>LockShared</code> <code>Unlock</code> <code>LockFile(File [, WaitMs])</code> <code>UnlockFile</code> <code>UnlockAll</code></td><td>chapter 6</td></tr>
+<tr><td><code>CreateIndex(File, Field [, Conv])</code> <code>DeleteIndex</code> <code>ListIndexes</code> <code>IndexConversion</code></td><td>chapter 8</td></tr>
+<tr><td><code>Find</code> <code>FindRange(File, Field, Lo, Hi, Ids)</code> <code>FindPrefix(File, Field, Prefix, Ids)</code></td><td>chapter 8</td></tr>
+<tr><td><code>DefineField(File, Name, Field [, OConv, IConv, Desc])</code> <code>RemoveField</code> <code>ListFields</code> <code>GetField</code> <code>GetDictionary</code> <code>FieldNo</code> <code>CacheDictionary</code></td><td>chapter 9</td></tr>
+<tr><td><code>ReadNamed</code> <code>WriteNamed</code> <code>FindNamed</code> <code>(…, Convert = True)</code></td><td>chapter 9</td></tr>
+<tr><td><code>RenameField</code> <code>SetFieldConversions</code> <code>SetFieldDescription</code> <code>FieldNames</code> <code>ExportDictionary</code> <code>ImportDictionary</code> <code>CopyDictionary</code> <code>ClearDictionary</code> <code>CheckRecord</code></td><td>chapter 9</td></tr>
+<tr><td><code>Watch([File])</code> <code>Unwatch([File])</code> <code>WaitChange(WaitMs, Changes)</code></td><td>chapter 12</td></tr>
+<tr><td><code>Stats(Info)</code></td><td>chapter 10</td></tr>
+<tr><td><code>Backup(Folder)</code> <code>SetAudit(File)</code> <code>GetAudit(File)</code></td><td>chapter 16</td></tr>
+<tr><td><code>CallExtension(Command, Args, Result)</code> <code>ListExtensions(Names)</code></td><td>chapter 13</td></tr>
+</table>
+
+<h2>The units' functions and types</h2>
+<table>
+<tr><th>Function</th><th>Notes</th></tr>
+<tr><td><code>Extract</code> <code>Replace</code> <code>MvInsert</code> <code>Remove</code> <code>DCount</code> <code>Locate</code> <code>Part</code> <code>SplitMarks</code> <code>Join</code></td><td>chapter 4</td></tr>
+<tr><td><code>TMvRecord</code> <code>MvRecord</code> <code>AssocAppend</code> <code>AssocFind</code> <code>AssocGet</code> <code>AssocSet</code> <code>AssocRemove</code> <code>AssocCount</code></td><td>chapter 4</td></tr>
+<tr><td><code>ShowMarks</code> <code>CharCount</code> <code>PadText</code> <code>Columns</code></td><td>display helpers</td></tr>
+<tr><td><code>TSelectList</code> <code>SortIds</code> <code>FilterIds</code> <code>TMvFilter</code></td><td>chapter 5</td></tr>
+<tr><td><code>ParseCsv</code> <code>CsvCell</code> <code>CsvLine</code> <code>JsonString</code> <code>JsonField</code> <code>RecordToJson</code></td><td>chapter 14 (mvcsv)</td></tr>
+<tr><td><code>OConv</code> <code>IConv</code> <code>IsValidConversion</code> <code>Today</code> <code>TimeNow</code></td><td>chapter 9</td></tr>
+<tr><td><code>IsValidUtf8</code> <code>IsValidId</code> <code>IsValidName</code></td><td>the checks MV Mini itself uses</td></tr>
+<tr><td><code>StatusText(St)</code> <code>StatusName(St)</code></td><td>a status in words; its <code>MV_</code> name</td></tr>
+<tr><td><code>PackList</code> <code>UnpackList</code></td><td>the wire's packed lists (appendix A)</td></tr>
+<tr><td><code>OpenWhere(Where, Token, Db [, CaFile])</code> <code>OpenWhereEnv(Where, Db [, Default])</code> <code>IsFolderWhere</code> <code>DefaultWhere</code></td><td><code>MvEmbedded</code>: a folder or a server from one argument (chapter 3)</td></tr>
+<tr><td><code>TMvService</code>: <code>Create(Folder, Host, Port, Token [, SyncWrites])</code> <code>Start(ErrMsg [, WaitMs])</code> <code>Stop</code> <code>Running</code></td><td><code>MvEmbedded</code>: a service in your program (chapter 10)</td></tr>
+<tr><td><code>RegisterHook(File, @Before [, @After])</code> <code>UnregisterHook(File)</code> <code>TMvBeforeWrite</code> <code>TMvAfterWrite</code></td><td><code>MvEmbedded</code>: hooks for every database of the process (chapter 13)</td></tr>
+<tr><td><code>EnableLua(Dir, LibPath, ErrMsg [, MaxSteps, MaxMemMB])</code></td><td><code>MvEmbedded</code>: Lua commands, before <code>Open</code> or <code>Start</code> (chapter 13)</td></tr>
+<tr><td><code>RegisterExtension(Name, @Handler)</code> <code>UnregisterExtension(Name)</code> <code>TMvExtension</code></td><td><code>MvExt</code>: chapter 13</td></tr>
+<tr><td><code>Serve(Folder, Host, Port, Token, SyncWrites, ErrMsg [, AdminToken, BackupRoot, AllowPeers, TlsCert, TlsKey])</code> <code>StopServe</code> <code>NewToken</code> <code>ServeGroupCommit</code></td><td><code>MvServe</code>: run the service on this thread until stopped (<code>custom_server.pas</code>); stop every <code>Serve</code> of the process; a new random token; shared flushes on or off</td></tr>
+<tr><td><code>FM</code> <code>VM</code> <code>SVM</code> <code>TM</code> <code>IM</code> <code>MVMINI_VERSION</code> <code>PROTOCOL</code> <code>MIN_PROTOCOL</code> <code>MV_USER</code> <code>MV_SYNC_DEFAULT</code> <code>MV_SYNC_ON</code> <code>MV_SYNC_OFF</code> <code>CMD_…</code></td><td>constants</td></tr>
+</table>
+<p><code>mvmini/README.md</code> lists the units and what each holds; the comment at the top of each unit is its full description.</p>
+
+<h2>Status codes</h2>
+<table>
+<tr><th>#</th><th>Name</th><th>Meaning</th></tr>
+<tr><td>0</td><td><code>MV_OK</code></td><td>success</td></tr>
+<tr><td>1</td><td><code>MV_NOT_FOUND</code></td><td>no such record, dictionary entry or index entry</td></tr>
+<tr><td>2</td><td><code>MV_LOCKED</code></td><td>another session holds the record's lock</td></tr>
+<tr><td>3</td><td><code>MV_NOT_LOCKED</code></td><td>Unlock of a lock this session doesn't hold</td></tr>
+<tr><td>4</td><td><code>MV_NO_FILE</code></td><td>no such file</td></tr>
+<tr><td>5</td><td><code>MV_FILE_EXISTS</code></td><td>CreateFile of a file that exists</td></tr>
+<tr><td>6</td><td><code>MV_BAD_NAME</code></td><td>a file name or id that isn't allowed</td></tr>
+<tr><td>7</td><td><code>MV_BAD_UTF8</code></td><td>the record or id isn't valid UTF-8</td></tr>
+<tr><td>8</td><td><code>MV_NO_INDEX</code></td><td>Find on a field with no index</td></tr>
+<tr><td>9</td><td><code>MV_INDEX_EXISTS</code></td><td>CreateIndex of an index that exists</td></tr>
+<tr><td>10</td><td><code>MV_NOT_OPEN</code></td><td>the database isn't open or connected</td></tr>
+<tr><td>11</td><td><code>MV_ALREADY_OPEN</code></td><td>Open or Connect on a database that's open</td></tr>
+<tr><td>12</td><td><code>MV_IN_USE</code></td><td>the folder is owned by another program</td></tr>
+<tr><td>13</td><td><code>MV_IO</code></td><td>the operating system refused a read or a write, or the database stopped after one and must be opened again</td></tr>
+<tr><td>14</td><td><code>MV_CORRUPT</code></td><td>a data file is damaged beyond its own repair, or missing</td></tr>
+<tr><td>15</td><td><code>MV_PROTOCOL</code></td><td>the service sent something unexpected</td></tr>
+<tr><td>16</td><td><code>MV_NETWORK</code></td><td>the connection to the service failed</td></tr>
+<tr><td>17</td><td><code>MV_DENIED</code></td><td>the service refused the token, the user (Unix socket), or the command (admin only)</td></tr>
+<tr><td>18</td><td><code>MV_BAD_ARGUMENT</code></td><td>a number out of range, an empty name, …</td></tr>
+<tr><td>19</td><td><code>MV_BAD_CONVERSION</code></td><td>an unknown conversion code, or data it can't convert</td></tr>
+<tr><td>20</td><td><code>MV_NO_EXTENSION</code></td><td>CallExtension of a command nobody registered</td></tr>
+<tr><td>21</td><td><code>MV_EXTENSION_FAILED</code></td><td>a handler failed without saying how, raised an exception, or passed a Lua limit</td></tr>
+<tr><td>22</td><td><code>MV_CHANGED</code></td><td>WriteIf: the record's contents changed since ReadStamp</td></tr>
+<tr><td>23</td><td><code>MV_TOO_LARGE</code></td><td>the record is larger than the file's limit, a transaction is full, or a request or answer is over 300 MB</td></tr>
+<tr><td>24</td><td><code>MV_FULL</code></td><td>the file holds as many records as its limit allows</td></tr>
+<tr><td>25</td><td><code>MV_NO_TRANSACTION</code></td><td>Commit or Rollback with no transaction begun</td></tr>
+<tr><td>26</td><td><code>MV_IN_TRANSACTION</code></td><td>BeginTransaction inside one, or a change a transaction doesn't allow</td></tr>
+<tr><td>27</td><td><code>MV_REFUSED</code></td><td>a write hook refused the write</td></tr>
+<tr><td>28</td><td><code>MV_VERSION</code></td><td>client and server can't work together, or the folder is from a newer MV Mini</td></tr>
+<tr><td>1000+</td><td><code>MV_USER</code> + n</td><td>an extension's own statuses</td></tr>
+</table>
+
+<h2>Limits</h2>
+<table>
+<tr><th>Thing</th><th>Limit</th></tr>
+<tr><td>file and field names</td><td>1–64 characters: a letter, then letters, digits, <code>_ . -</code></td></tr>
+<tr><td>record ids</td><td>1–255 bytes of UTF-8, no marks or control characters</td></tr>
+<tr><td>a record</td><td>about 256 MB, or the file's own limit</td></tr>
+<tr><td>a wire message</td><td>300 MB; a larger answer gets <code>MV_TOO_LARGE</code> and the connection stays</td></tr>
+<tr><td>sessions on a server</td><td>one thread each; at most 512 connections at once, 16 of them still to give their token</td></tr>
+<tr><td>a transaction</td><td>100,000 writes and 256 MB; past that a write gets <code>MV_TOO_LARGE</code></td></tr>
+<tr><td>a token off loopback</td><td>at least 16 bytes</td></tr>
+<tr><td>before the token is accepted</td><td>64 KB, within 10 seconds of connecting</td></tr>
+<tr><td>numbers in a command</td><td>a <code>LongInt</code>: −2,147,483,648 to 2,147,483,647 (field numbers, page sizes, waits, limits); a larger one gets <code>MV_BAD_ARGUMENT</code>, never a wrapped value</td></tr>
+<tr><td>a Lua command</td><td><code>--lua-max-steps</code> instructions a call (default 100 million) and <code>--lua-max-mb</code> of memory a session (default 64)</td></tr>
+<tr><td>dates</td><td>years 1 to 9999</td></tr>
+</table>
+
+<!-- ================================================================== A -->
+<h1 id="apA"><span class="num">A</span>The wire protocol</h1>
+<p>You need this only to write a client in another language. <code>MvMini</code> speaks the protocol for you, and so do the Python, Lua and tiko clients of chapter 15. <code>clients/python/mvmini.py</code>, a Python client in one file, is the shortest worked example of everything below.</p>
+<ul>
+<li><b>Transport:</b> TCP, port 7171 by default, or a Unix stream socket. With TLS, the TLS handshake comes first, and everything below runs inside it.</li>
+<li><b>Messages:</b> each message is a <b>frame</b>:
+<pre class="code">total(4)  count(4)  { len(4)  bytes } × count</pre>
+The integers are little-endian 32-bit. <code>total</code> counts the bytes after itself. A frame is at most 300 MB. A reply that would be larger is replaced by <code>MV_TOO_LARGE</code> and a message, and the connection stays open.</li>
+<li><b>Requests:</b> a request's parts are the command number (as decimal text) and its arguments.</li>
+<li><b>Replies:</b> a reply's parts are the status (decimal text), the message (<code>LastError</code>'s text, empty on success) and the results.</li>
+<li><b>Starting a connection:</b> the first request must be <code>HELLO( token, "p<i>N</i> <i>VERSION</i>" )</code>: <code>p</code>, the client's protocol number, a space and its version. It must arrive whole within 10 seconds of connecting and be at most 64 KB. The reply is the status, the message, the server's <code>MVMINI_VERSION</code> and its <code>PROTOCOL</code>. A 0.2.0 client sends its version alone and counts as protocol 1; a 0.2.0 server replies with no version or protocol, and counts as protocol 1 too.</li>
+<li><b>Refusals:</b> a first request that isn't a HELLO with a good token is answered with <code>MV_DENIED</code> after a second, and the connection closed. A protocol outside the server's <code>MIN_PROTOCOL</code> to <code>PROTOCOL</code> gets <code>MV_VERSION</code>, and a client refuses a server older than its own <code>MIN_PROTOCOL</code> the same way. On a Unix socket the server asks the kernel which user connected, and answers a user it doesn't admit with <code>MV_DENIED</code>. A second HELLO on a connection gets <code>MV_PROTOCOL</code>.</li>
+<li><b>Admin commands:</b> with an admin token set, DELETEFILE, SETFILESYNC, SETLIMITS, BACKUP and SETAUDIT from a session that sent the other token answer <code>MV_DENIED</code>.</li>
+<li><b>Ordering:</b> requests on one connection are answered in order, one at a time. A client may send several before reading the replies.</li>
+<li><b>Command numbers:</b> these are the <code>CMD_</code> constants in <code>mvmini/mvmini.pas</code>, from <code>CMD_HELLO</code> (1) to <code>CMD_GETAUDIT</code> (57). Each command's arguments and results are those of the matching <code>TMvDatabase</code> call, in order. Numbers travel as decimal text; booleans as <code>1</code> and <code>0</code>.</li>
+<li><b>Lists of records:</b> ReadMany and WriteMany carry their ids and records packed into one part each: <code>{ len(4) bytes } × n</code>, the same layout as a frame's parts, so any bytes may be inside (<code>PackList</code> and <code>UnpackList</code> in <code>MvMini</code>). ReadMany answers the packed records and a string of <code>1</code>/<code>0</code>, one per id, for found or missing.</li>
+<li><b>Waiting commands</b> (LOCK, READU, LOCKSHARED, LOCKFILE, WAITCHANGE) take the wait in milliseconds as their last argument; the server answers when the wait ends.</li>
+</ul>
+
+<!-- ================================================================== B -->
+<h1 id="apB"><span class="num">B</span>The files on disk</h1>
+<p>You need this only to read a folder without MV Mini, or to check one by hand. Every integer is little-endian; every CRC is CRC-32 (the one zlib uses).</p>
+
+<h2>A data file: NAME.mvf</h2>
+<p>An append-only log of entries, one per write or delete:</p>
+<pre class="code">"MVR1"  op(1)  keyLen(4)  valueLen(4)  crc32(4)  key  value
+        op 1 = write, 2 = delete;  the CRC covers op, key and value</pre>
+<ul>
+<li>The latest entry for a key wins; a delete has an empty value. A record is at most 256 MB.</li>
+<li>After the last entry the file may hold zeros, space reserved for the next writes (chapter 16). A reader stops at the first zero byte where a tag should be.</li>
+<li><b>Groups:</b> a transaction's writes to one file sit between two marker entries, deletes of the keys <code>chr(1)+'group'</code> and <code>chr(1)+'commit'</code>, which no record id can be. A group without its closing marker is a torn write and is not applied. An older reader sees the markers as deletes of nothing.</li>
+<li><b>Damage:</b> a bad entry with nothing good after it is a torn write and is cut off. A bad entry followed by a good one is <code>MV_CORRUPT</code>, and the file is left as it is.</li>
+</ul>
+
+<h2>The catalog: _catalog.mvf</h2>
+<p>The catalog is itself a data file, in the format above. Each file has a record whose id is the file's name, a dynamic array:</p>
+<table>
+<tr><th>Field</th><th>Holds</th></tr>
+<tr><td>1</td><td>indexed field numbers (multivalued; associated with 8)</td></tr>
+<tr><td>2–6</td><td>the dictionary: names, field numbers, output conversions, input conversions, descriptions (multivalued, associated)</td></tr>
+<tr><td>7</td><td>no longer used (NextId's counter has a record of its own, below)</td></tr>
+<tr><td>8</td><td>each index's conversion: <code>''</code> exact, <code>'N'</code> numeric order, or a conversion code</td></tr>
+<tr><td>9</td><td>the sync mode: <code>MV_SYNC_DEFAULT</code>, <code>ON</code> or <code>OFF</code></td></tr>
+<tr><td>10, 11</td><td>the largest record in bytes and the most records (0: no limit)</td></tr>
+<tr><td>12</td><td><code>1</code>: the file's <code>.mvf</code> was made, so a missing one is damage</td></tr>
+</table>
+<p>Other records have names no file can have: <code>_options</code> (field 1: the audit file), <code>_sequences</code> (the named sequences), <code>_format</code> (the folder's format number, now 1) and <code>_nextid.NAME</code> (the last id <code>NextId</code> gave in file NAME).</p>
+
+<h2>The journal: _journal.mvj</h2>
+<pre class="code">"MVJ1"  bodyLen(4)  crc32(4)  body
+body:   count(4)  { op(1)  fileLen(4) file  idLen(4) id  recLen(4) rec } × count</pre>
+<p>It is there only while a transaction over several files is being stored. Opening a folder replays a journal whose CRC is good and whose every length lies inside its body, and removes it; any other journal is removed with nothing replayed.</p>
+
+<h2>The lock: mvmini.lock</h2>
+<p>An empty file. The program that owns the folder holds an exclusive <code>flock</code> on it for as long as it is open.</p>
+
+<!-- ================================================================== C -->
+<h1 id="apC"><span class="num">C</span>The C library</h1>
+<p><code>bin/libmvmini.so</code>, built by <code>./build.sh</code> from <code>libmvmini/libmvmini.pas</code>, is MV Mini's engine as a C library: a folder opened in the calling process, as in embedded Pascal. Python's <code>open_folder</code> uses it through <code>ctypes</code>; C programs and LuaJIT's FFI can use it the same way. Its API is the wire protocol of appendix A with no wire: <code>mv_exec</code> runs one command by its number and answers what the server would. The overview from <code>libmvmini/libmvmini.h</code>:</p>
+<pre class="code"><!--INCLUDE libmvmini/libmvmini.h /libmvmini.h --/../#ifndef LIBMVMINI_H/--></pre>
+<p>The functions:</p>
+<pre class="code"><!--INCLUDE libmvmini/libmvmini.h /A session on an open folder/../#ifdef __cplusplus/--></pre>
+<p><code>libmvmini/test_libmvmini.c</code> is a complete C program using it, threads included; <code>./build.sh test</code> builds and runs it when a C compiler is installed.</p>
+
+</body>
+</html>

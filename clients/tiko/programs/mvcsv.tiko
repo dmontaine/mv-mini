@@ -1,0 +1,286 @@
+'' mvcsv -- moves data between CSV files and MV Mini files.
+''
+''   mvcsv import WHERE FILE CSV [--key N] [--mv C] [--sv C] [--iconv]
+''       Loads a CSV file (RFC 4180: quoted fields, "" inside quotes, commas and line breaks
+''       inside quotes, CRLF or LF, a UTF-8 BOM is skipped).  The first row names the columns.
+''         --key N     column N (from 1) is the record id; the others become fields 1, 2, ...
+''                     in order.  --key 0: ids are made with NextId.  Default 1.
+''         --mv C      a cell holding C is split into values (default ";")
+''         --sv C      a value holding C is split into subvalues (default: no split)
+''         --iconv     cells go through each field's input conversion (dates etc.)
+''       The file and a dictionary are made if missing: each column's name becomes a field
+''       name (letters, digits, _ . - kept; anything else becomes _).  Fields already defined
+''       keep their conversions.
+''
+''   mvcsv export WHERE FILE [--json] [--raw] [--mv C] [--sv C]
+''       Writes FILE to standard output as CSV (or, with --json, one JSON object per record,
+''       one per line).  Columns are the id, then the dictionary's names in field order (F1,
+''       F2 ... where there is no name).  Values go through the output conversions unless
+''       --raw.  In CSV a multivalued field is joined with C (";"); in JSON it is an array,
+''       and subvalues are arrays inside it.
+''
+''   WHERE is HOST:PORT, tls:HOST:PORT or unix:/PATH (token from $MVMINI_TOKEN, TLS roots from
+''   $MVMINI_TLS_CA).
+#import "std/fs"
+#import "std/containers"
+#import "../mvmini"
+using containers
+
+dim shared as mvmini.Database db
+dim shared as string FM, VM, SVM
+
+sub Fail( byref msg as const string )
+    dim as long f = freefile
+    open err for output as #f
+    print #f, "mvcsv: " & msg
+    close #f
+    end 1
+end sub
+
+'' ---------------------------------------------------------------- helpers
+
+function FieldName( byref col as const string, byval n as long ) as string
+    dim as string s = trim( col )
+    for i as long = 1 to len( s )
+        dim as long c = asc( s, i )
+        dim as boolean ok_ = ( ( c >= 48 ) andalso ( c <= 57 ) ) orelse ( ( c >= 65 ) andalso ( c <= 90 ) ) orelse _
+                             ( ( c >= 97 ) andalso ( c <= 122 ) ) orelse ( c = 95 ) orelse ( c = 46 ) orelse ( c = 45 )
+        if( ok_ = FALSE ) then mid( s, i, 1 ) = "_"
+    next
+    if( len( s ) = 0 ) then s = "F" & n
+    dim as long c0 = asc( ucase( s ), 1 )
+    if( ( c0 < 65 ) orelse ( c0 > 90 ) ) then s = "F" & s
+    return ucase( left( s, 64 ) )
+end function
+
+'' a cell as a field: --mv and --sv separators become marks
+function CellToField( byref cell as const string, byref mvSep as const string, byref svSep as const string ) as string
+    dim as string r = ""
+    dim as long nv = iif( len( mvSep ) > 0, mvmini.DCount( cell, mvSep ), 1 )
+    if( len( cell ) = 0 ) then return ""
+    for v as long = 1 to nv
+        dim as string vl = iif( len( mvSep ) > 0, trim( mvmini.Part( cell, mvSep, v ) ), cell )
+        if( len( svSep ) > 0 ) then
+            dim as string sv = ""
+            for s as long = 1 to mvmini.DCount( vl, svSep )
+                sv &= iif( s > 1, SVM, "" ) & trim( mvmini.Part( vl, svSep, s ) )
+            next
+            vl = sv
+        end if
+        r &= iif( v > 1, VM, "" ) & vl
+    next
+    return r
+end function
+
+function FieldToCell( byref f as const string, byref mvSep as const string, byref svSep as const string ) as string
+    dim as string r = f
+    dim as string mvs = iif( len( mvSep ) > 0, mvSep, ";" )
+    dim as string svs = iif( len( svSep ) > 0, svSep, "|" )
+    dim as string out_ = ""
+    for i as long = 1 to len( r )
+        dim as long c = asc( r, i )
+        if( c = 30 ) then
+            out_ &= mvs
+        elseif( c = 31 ) then
+            out_ &= svs
+        else
+            out_ &= chr( c )
+        end if
+    next
+    return out_
+end function
+
+sub OpenDb( byref where as const string )
+    if( db.ConnectEnv( where ) <> mvmini.MV_OK ) then Fail( db.LastError( ) )
+end sub
+
+'' ---------------------------------------------------------------- import
+
+sub DoImport( byref where as const string, byref file as const string, byref csvPath as const string, _
+            byval keyCol as long, byref mvSep as const string, byref svSep as const string, byval useIconv as boolean )
+    dim as fs.FsResultUStr t = fs.ReadAllText( csvPath )
+    dim as string text
+    if( t.IsOk( ) ) then
+        text = t.Value( )
+    else
+        Fail( "cannot read " & csvPath & ": " & t.Failure( ).Message( ) )
+    end if
+    dim as Array( of string ) rows
+    if( mvmini.ParseCsv( text, rows ) = FALSE ) then Fail( csvPath & ": a quoted cell is never closed" )
+    if( rows.Count( ) < 1 ) then Fail( csvPath & " is empty" )
+    dim as string IMk = mvmini.IM
+    dim as string header = rows[0]
+    dim as long ncol = mvmini.DCount( header, IMk )
+    if( ( keyCol < 0 ) orelse ( keyCol > ncol ) ) then Fail( "--key " & keyCol & ": the file has " & ncol & " columns" )
+
+    OpenDb( where )
+    dim as long st = db.CreateFile( file )
+    if( ( st <> mvmini.MV_OK ) andalso ( st <> mvmini.MV_FILE_EXISTS ) ) then Fail( db.LastError( ) )
+
+    '' the dictionary: column c -> field f; existing definitions are kept
+    dim as string iconvs                                   '' field f's input conversion
+    dim as long f = 0
+    for c as long = 1 to ncol
+        if( c = keyCol ) then continue for
+        f += 1
+        dim as string nm = FieldName( mvmini.Part( header, IMk, c ), f )
+        dim as long have
+        dim as string oc, ic, desc
+        if( db.GetField( file, nm, have, oc, ic, desc ) = mvmini.MV_OK ) then
+            iconvs = mvmini.Replace( iconvs, f, 0, 0, ic )
+        else
+            discard db.DefineField( file, nm, f, "", "", "from CSV column " & c )
+        end if
+    next
+
+    dim as long written = 0, skipped = 0
+    for r as long = 1 to rows.Count( ) - 1
+        dim as string row = rows[r], id, rec
+        if( keyCol > 0 ) then
+            id = trim( mvmini.Part( row, IMk, keyCol ) )
+        else
+            discard db.NextId( file, id )
+        end if
+        f = 0
+        dim as boolean bad = FALSE
+        for c as long = 1 to ncol
+            if( c = keyCol ) then continue for
+            f += 1
+            dim as string fld = CellToField( mvmini.Part( row, IMk, c ), mvSep, svSep )
+            if( useIconv andalso ( len( mvmini.Extract( iconvs, f ) ) > 0 ) ) then
+                dim as string internal
+                if( mvmini.IConv( fld, mvmini.Extract( iconvs, f ), internal ) <> mvmini.MV_OK ) then
+                    print "  row " & ( r + 1 ) & ": column " & c & " '" & fld & "' does not convert; row skipped"
+                    bad = TRUE
+                    exit for
+                end if
+                fld = internal
+            end if
+            rec = mvmini.Replace( rec, f, 0, 0, fld )
+        next
+        if( bad ) then skipped += 1 : continue for
+        '' trailing empty fields are not stored
+        while( ( len( rec ) > 0 ) andalso ( right( rec, 1 ) = FM ) )
+            rec = left( rec, len( rec ) - 1 )
+        wend
+        if( db.Write( file, id, rec ) = mvmini.MV_OK ) then
+            written += 1
+        else
+            print "  row " & ( r + 1 ) & " (id '" & id & "'): " & db.LastError( )
+            skipped += 1
+        end if
+    next
+    print "mvcsv: " & written & " record" & iif( written = 1, "", "s" ) & " written to " & file & _
+          iif( skipped > 0, ", " & skipped & " skipped", "" )
+end sub
+
+'' ---------------------------------------------------------------- export
+
+sub DoExport( byref where as const string, byref file as const string, byval json as boolean, _
+            byval raw as boolean, byref mvSep as const string, byref svSep as const string )
+    OpenDb( where )
+    dim as string names, labels, convs, ids, rec
+    discard db.ListFields( file, names )
+    dim as long maxF = 0
+    for i as long = 1 to mvmini.DCount( names, FM )
+        dim as string nm = mvmini.Part( names, FM, i ), oc, ic, desc
+        dim as long f
+        discard db.GetField( file, nm, f, oc, ic, desc )
+        if( len( mvmini.Extract( labels, f ) ) = 0 ) then
+            labels = mvmini.Replace( labels, f, 0, 0, nm )
+            convs = mvmini.Replace( convs, f, 0, 0, oc )
+        end if
+        if( f > maxF ) then maxF = f
+    next
+    if( db.SelectAll( file, ids ) <> mvmini.MV_OK ) then Fail( db.LastError( ) )
+    '' the widest record decides how many columns there are
+    dim as long n = mvmini.DCount( ids, FM )
+    for i as long = 1 to n
+        if( db.Read( file, mvmini.Part( ids, FM, i ), rec ) = mvmini.MV_OK ) then
+            if( mvmini.DCount( rec, FM ) > maxF ) then maxF = mvmini.DCount( rec, FM )
+        end if
+    next
+    for f as long = 1 to maxF
+        if( len( mvmini.Extract( labels, f ) ) = 0 ) then labels = mvmini.Replace( labels, f, 0, 0, "F" & f )
+    next
+    if( json = FALSE ) then
+        dim as string h = "ID"
+        for f as long = 1 to maxF
+            h &= "," & mvmini.CsvCell( mvmini.Extract( labels, f ) )
+        next
+        print h
+    end if
+    for i as long = 1 to n
+        dim as string id = mvmini.Part( ids, FM, i )
+        if( db.Read( file, id, rec ) <> mvmini.MV_OK ) then continue for
+        dim as string line_
+        if( json ) then
+            line_ = "{""id"":" & mvmini.JsonString( id )
+        else
+            line_ = mvmini.CsvCell( id )
+        end if
+        for f as long = 1 to maxF
+            dim as string v = mvmini.Extract( rec, f ), shown = v
+            if( ( raw = FALSE ) andalso ( len( mvmini.Extract( convs, f ) ) > 0 ) ) then
+                if( mvmini.OConv( v, mvmini.Extract( convs, f ), shown ) <> mvmini.MV_OK ) then shown = v
+            end if
+            if( json ) then
+                line_ &= "," & mvmini.JsonString( mvmini.Extract( labels, f ) ) & ":" & mvmini.JsonField( shown )
+            else
+                line_ &= "," & mvmini.CsvCell( FieldToCell( shown, mvSep, svSep ) )
+            end if
+        next
+        print line_ & iif( json, "}", "" )
+    next
+end sub
+
+'' ---------------------------------------------------------------- main
+
+FM = mvmini.FM : VM = mvmini.VM : SVM = mvmini.SVM
+const USAGE as string = "mvcsv import WHERE FILE CSV [--key N] [--mv C] [--sv C] [--iconv]" & chr( 10 ) & _
+                        "       mvcsv export WHERE FILE [--json] [--raw] [--mv C] [--sv C]"
+if( mvmini.HelpAsked( ) ) then mvmini.ShowHelp( USAGE )
+if( left( command( 1 ), 1 ) = "-" ) then mvmini.BadArgs( USAGE, "unknown option " & command( 1 ) )
+dim as string verb = command( 1 ), where = command( 2 ), file = command( 3 ), csvPath
+if( ( len( file ) = 0 ) orelse ( ( verb <> "import" ) andalso ( verb <> "export" ) ) ) then mvmini.BadArgs( USAGE )
+for k as long = 2 to iif( verb = "import", 4, 3 )
+    if( left( command( k ), 1 ) = "-" ) then mvmini.BadArgs( USAGE, "unknown option " & command( k ) )
+next
+dim as long keyCol = 1
+dim as string mvSep = ";", svSep = ""
+dim as boolean json = FALSE, raw = FALSE, useIconv = FALSE
+dim as long i = 4
+if( verb = "import" ) then
+    csvPath = command( 4 )
+    if( len( csvPath ) = 0 ) then mvmini.BadArgs( USAGE )
+    i = 5
+end if
+while( len( command( i ) ) > 0 )
+    dim as string o = command( i )
+    if( ( o = "--key" ) orelse ( o = "--mv" ) orelse ( o = "--sv" ) ) then
+        i += 1
+        if( len( command( i ) ) = 0 ) then mvmini.BadArgs( USAGE, o & " needs a value" )
+        if( o = "--key" ) then
+            keyCol = mvmini.ArgInt( USAGE, o, command( i ), 0, 1000000000 )
+        elseif( o = "--mv" ) then
+            mvSep = command( i )
+        else
+            svSep = command( i )
+        end if
+    elseif( ( o = "--json" ) andalso ( verb = "export" ) ) then
+        json = TRUE
+    elseif( ( o = "--raw" ) andalso ( verb = "export" ) ) then
+        raw = TRUE
+    elseif( ( o = "--iconv" ) andalso ( verb = "import" ) ) then
+        useIconv = TRUE
+    else
+        mvmini.BadArgs( USAGE, "unknown option " & o )
+    end if
+    i += 1
+wend
+if( verb = "import" ) then
+    DoImport( where, file, csvPath, keyCol, mvSep, svSep, useIconv )
+else
+    DoExport( where, file, json, raw, mvSep, svSep )
+end if
+db.Close( )

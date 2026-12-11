@@ -1,0 +1,48 @@
+'' dates -- the conversion codes, both ways.  Internal dates are days since 31 Dec 1967,
+'' times are seconds since midnight, decimals are scaled integers.  (No server needed.)
+''
+''     dates            -h or --help prints this usage
+#import "../mvmini"
+
+sub Out_( byref internal as const string, byref code as const string )
+    dim as string ext
+    dim as long st = mvmini.OConv( internal, code, ext )
+    print "OConv( " & left( """" & mvmini.ShowMarks( internal ) & """" & space( 16 ), 16 ) & ", " & left( """" & code & """" & space( 7 ), 7 ) & " ) = " & _
+          iif( st = mvmini.MV_OK, mvmini.ShowMarks( ext ), "(" & mvmini.StatusText( st ) & ")" )
+end sub
+
+sub In_( byref external as const string, byref code as const string )
+    dim as string internal
+    dim as long st = mvmini.IConv( external, code, internal )
+    print "IConv( " & left( """" & external & """" & space( 16 ), 16 ) & ", " & left( """" & code & """" & space( 7 ), 7 ) & " ) = " & _
+          iif( st = mvmini.MV_OK, internal, "(" & mvmini.StatusText( st ) & ")" )
+end sub
+
+'' today, from the system clock (mm-dd-yyyy)
+mvmini.CheckArgs( "dates", 0 )
+dim as string d = date( ), today
+discard mvmini.IConv( mid( d, 7, 4 ) & "-" & left( d, 2 ) & "-" & mid( d, 4, 2 ), "DISO", today )
+print "today is day " & today
+print
+dim as string codes( 0 to 4 ) = { "D", "D4/", "D4/E", "D2-", "DISO" }
+for i as long = 0 to 4
+    Out_( today, codes( i ) )
+next
+Out_( "0", "D" )
+In_( "1969-07-20", "DISO" )
+In_( "07/20/69", "D2/" )
+In_( "20 JUL 1969", "D" )
+In_( "02/30/2026", "D4/" )
+print
+Out_( "45296", "MT" )
+Out_( "45296", "MTS" )
+In_( "12:34:56", "MT" )
+print
+Out_( "1234567", "MD2" )
+Out_( "1234567", "MD2," )
+Out_( "-5", "MD2" )
+In_( "1,234.567", "MD2" )
+print
+Out_( "ada LOVELACE", "MCT" )
+Out_( "Ada", "MCU" )
+Out_( "100" & mvmini.VM & "250", "MD2" )
