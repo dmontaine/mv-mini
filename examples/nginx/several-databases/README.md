@@ -14,7 +14,7 @@ file; `POST /accounts/_call/ACCOUNTS.TRANSFER` moves money, and with too little 
 answers 422 with the command's own status; and a second server on the library folder stops at
 once with "database in use".
 
-## On a real machine: mvmini@NAME
+## In production: mvmini@NAME
 
 `service/mvmini@.service` runs one server per database:
 

@@ -22,8 +22,8 @@ each connection comes from (`SO_PEERCRED`). Two checks, both needed:
    in `/etc/mvmini/library.conf` (a group admits its members, by their supplementary groups
    too). Anyone else is refused with `MV_DENIED` and a line in the server's log.
 
-**Keep the token.** Without `--token-file`, a socket lets in whoever the kernel says is
-allowed, with no token. nginx's stream port turns the socket into a TCP port, and every
+**Keep the token.** Without a token (`--token-file`, `--tokens-file` or `MVMINI_TOKEN`), a socket
+lets in the users the server admits, with no token. nginx's stream port turns the socket into a TCP port, and every
 connection through it is nginx's user, so it would let in anyone who can reach that port.
 With a token file the server asks for the token on the socket as well, and so does every
 client through nginx.

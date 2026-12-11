@@ -1,13 +1,13 @@
 # MV Mini
 
-A very small multivalue database, written in **Free Pascal**. It's a data provider and nothing more: it has no command shell, no query language and no embedded language. Your program does all the programming, through one class, `TMvDatabase`.
+A very small multivalue database, written in Free Pascal. It is a data provider: it has no command shell, no query language and no embedded language. Your program does the programming, through one class, `TMvDatabase`.
 
 | Mode | Like | How | For |
 |---|---|---|---|
 | Embedded | SQLite | `TMvEmbeddedDb.Create` then `Db.Open('/path/to/folder')` | one program, one user |
 | Service | PostgreSQL / MySQL | `TMvDatabase.Create` then `Db.ConnectTo('127.0.0.1:7171', Token)`, `Db.ConnectTo('unix:/run/mvmini/mvmini.sock')` or, with TLS, `Db.ConnectTo('tls:dbhost:7171', Token, CaFile)` against `mvmini-server` | many programs and users |
 
-Both modes have the same calls, and they behave the same way. Each call becomes a command that one dispatcher runs, either inside the program or inside the server. Python, Lua and tiko programs reach the same server through their own clients.
+Both modes have the same calls and behave the same way. Python, Lua and tiko programs reach the server through their own clients.
 
 ## Quick start
 
@@ -20,9 +20,9 @@ mvmini-hello 127.0.0.1:7171     # a first program, through the server
 mvmini-hello ./other-data       # the same program, embedded: it opens the folder itself
 ```
 
-`./install.sh --help` lists its options: `--prefix` (programs, default `~/.local/bin`), `--pascal-dir`, `--python-dir`, `--lua-dir`, `--tiko`, `--build`, and `--no-…` to leave a part out. It lists what it installs in `~/.local/share/mvmini/install-manifest`, and `./uninstall.sh` (`--dry-run` to see first) takes exactly that away again; your data folders are never touched. A release zip from `./make-release.sh` has the programs prebuilt for linux x86-64, so installing it needs no compiler.
+`./install.sh --help` lists its options: `--prefix` (programs, default `~/.local/bin`), `--pascal-dir`, `--python-dir`, `--lua-dir`, `--tiko`, `--build`, and `--no-…` to leave a part out. It needs no root and records what it installs in `~/.local/share/mvmini/install-manifest`; `./uninstall.sh` (`--dry-run` to see first) removes exactly that. Data folders are never touched. A release zip (`./make-release.sh` builds one) has the programs prebuilt for linux x86-64, so installing it needs no compiler.
 
-A first program of your own:
+## A first program
 
 ```pascal
 program first;
@@ -51,16 +51,15 @@ A client needs only `uses MvMini;` and a `TMvDatabase`. For Lazarus, open `mvmin
 
 ## Data
 
-* **Records are dynamic arrays held as UTF-8.** Fields are separated by **FM (0x1D)**, values by **VM (0x1E)** and subvalues by **SVM (0x1F)**. TM is 0x1A and IM is 0x1C. These are the same marks WebMV/TFMD uses. They're ASCII control bytes, so they never collide with a byte inside a UTF-8 character.
-* **Invalid UTF-8 is refused.** Record ids are 1–255 bytes of UTF-8 with no marks or control characters.
-* **Dynamic-array functions:** `Extract`, `Replace`, `MvInsert` (Pascal's own `Insert` has the plain name), `Remove` (DELETE), `DCount`, `Locate`, `Part`, `SplitMarks`, `Join`. They work at the field, value and subvalue level, and `-1` appends.
-* **Display helpers:** `ShowMarks` prints marks as `^ ] \`. `CharCount` and `PadText` count and pad UTF-8 by character, not byte, and `Columns(Cells, '20,-8')` makes a table line (negative widths align right).
-* **`TMvRecord`:** `R.F(3)`, `R.V(3, 2)`, `R.Append(3, X)`, `R.RemoveV`, `R.Find`, … over one record; `R.Text` is the dynamic array.
-* **Associated values:** `AssocAppend(Rec, '6,7', A + FM + B)`, `AssocFind`, `AssocGet`, `AssocSet`, `AssocRemove`, `AssocCount` keep value *n* of several fields together.
-* **Conversions:** `OConv` / `IConv` with `D`, `D4/`, `D2-`, `D4/E`, `DISO`, `MT`, `MTS`, `MDn`, `MDn,`, `MDn,$` / `MRn,$`, `MCU`, `MCL`, `MCT`, `Ln`, `Rn`, `Gsdn`, `Tn`, `Ts,n`, `MX`.
-* **CSV and JSON:** `ParseCsv`, `CsvCell`, `CsvLine`, `JsonString`, `JsonField`, `RecordToJson`.
+A record is a dynamic array held as UTF-8: fields are separated by FM (0x1D), values by VM (0x1E) and subvalues by SVM (0x1F), the marks WebMV/TFMD uses. Invalid UTF-8 is refused. Record ids are 1–255 bytes of UTF-8 with no marks or control characters.
 
-## What it does
+The unit `MvMini` has the functions that work on records, none of which needs a database:
+
+* dynamic arrays: `Extract`, `Replace`, `MvInsert`, `Remove`, `DCount`, `Locate`, `Part`, `SplitMarks`, `Join`, the `TMvRecord` wrapper, and `AssocAppend`, `AssocFind`, `AssocGet`, `AssocSet`, `AssocRemove`, `AssocCount` for associated values;
+* conversions: `OConv` and `IConv` with the date (`D`, `D4/`, `DISO` …), time (`MT`, `MTS`), scaled-number (`MDn`, `MDn,$`), case (`MCU`, `MCL`, `MCT`), padding (`Ln`, `Rn`), extraction (`Gsdn`, `Tn`) and hex (`MX`) codes;
+* display, CSV and JSON: `ShowMarks`, `CharCount`, `PadText`, `Columns`, `ParseCsv`, `CsvLine`, `RecordToJson`.
+
+## Calls
 
 | Area | Calls |
 |---|---|
@@ -69,21 +68,21 @@ A client needs only `uses MvMini;` and a `TMvDatabase`. For Lazarus, open `mvmin
 | Optimistic writes | `ReadStamp` `WriteIf` (`MV_CHANGED` if the record's contents changed since) |
 | Listing | `SelectAll` `SelectPage` `Count` `NextId`; client side `TSelectList` `SortIds` `FilterIds` |
 | Sequences | `NextSeq` `SetSeq` |
-| Transactions | `BeginTransaction` `Commit` `Rollback` `InTransaction`: all or nothing, across crashes |
-| Locks | `Lock` `LockShared` `Unlock` `LockFile` `UnlockFile` `UnlockAll`, with an optional wait in ms (waiters are served in turn) |
-| Indexes | `CreateIndex(File, F [, Conv])` (exact, `'N'` numeric, or through a conversion such as `'MCU'`) `DeleteIndex` `ListIndexes` `IndexConversion` `Find` `FindRange` `FindPrefix` |
+| Transactions | `BeginTransaction` `Commit` `Rollback` `InTransaction` |
+| Locks | `Lock` `LockShared` `Unlock` `LockFile` `UnlockFile` `UnlockAll`, with an optional wait in milliseconds |
+| Indexes | `CreateIndex` (exact, numeric, or through a conversion such as `'MCU'`) `DeleteIndex` `ListIndexes` `IndexConversion` `Find` `FindRange` `FindPrefix` |
 | Dictionary (optional) | `DefineField` `RemoveField` `GetField` `ListFields` `GetDictionary` `FieldNo` `ReadNamed` `WriteNamed` `FindNamed` `CacheDictionary` |
 | Dictionary upkeep | `RenameField` `SetFieldConversions` `SetFieldDescription` `FieldNames` `ExportDictionary` `ImportDictionary` `CopyDictionary` `ClearDictionary` `CheckRecord` |
 | Changes | `Watch` `Unwatch` `WaitChange` |
-| Operations | `Stats` `Backup` (online, consistent) `SetAudit` `GetAudit` `Ping` `Reconnect` `ServerVersion` |
-| Sessions | `OpenSession(Owner)`: another session on an embedded database, with its own locks, transaction and watches (one per thread) |
-| Extensions and hooks | `CallExtension` `ListExtensions`; in the server `RegisterExtension`, `RegisterHook`; for one embedded database `Db.RegisterHook` |
+| Operations | `Stats` `Backup` `SetAudit` `GetAudit` `Ping` `Reconnect` `ServerVersion` |
+| Sessions | `OpenSession`: another session on an embedded database, for another thread |
+| Extensions and hooks | `CallExtension` `ListExtensions`; in a server or embedded program `RegisterExtension` `RegisterHook` |
 
-* **Every call returns a status**, `MV_OK` (0) or the reason (`MV_NOT_FOUND`, `MV_LOCKED` …); `LastError` says why in words. Nothing raises an exception. Answers come back in `out` parameters.
-* **Locks are mandatory record locks that belong to a session.** If another session holds a record's lock, a `Write` or `DeleteRecord` of it is refused with `MV_LOCKED`. `Write` and `DeleteRecord` release your lock; `WriteU` keeps it. If `ReadU` returns `MV_NOT_FOUND`, it still holds the lock, so you can create the new record safely. A session's locks end with it, so a crashed client never leaves records locked.
-* **Indexes hold every value and subvalue** of their field, live in memory, are rebuilt when a file is opened and updated with every write, so they can't drift out of step with the data.
-* **Selection is deliberately small.** `SelectAll` lists every id in a stable order (numeric ids by number, then the rest); `Find`, `FindRange` and `FindPrefix` go through an index. Anything more is the client's job, or an extension's.
-* **Transactions** keep a session's writes until `Commit`, which checks them all and then stores them all or none, even across a crash: in one file as one group flushed once, across files through a journal that the next open finishes. A transaction holds at most 100,000 writes and 256 MB.
+* Every call returns a status, `MV_OK` (0) or the reason (`MV_NOT_FOUND`, `MV_LOCKED` …), and `LastError` gives the reason in words. Nothing raises an exception. Answers come back in `out` parameters.
+* Locks are mandatory and belong to a session. While another session holds a record's lock, a `Write` or `DeleteRecord` of it is refused with `MV_LOCKED`. `Write` and `DeleteRecord` release your lock; `WriteU` keeps it. A session's locks end with it.
+* Indexes hold every value and subvalue of their field. They are kept in memory, rebuilt when a file is opened and updated with every write.
+* There is no query language. `SelectAll` lists every id in a stable order, and `Find`, `FindRange` and `FindPrefix` go through an index. Anything more is the client's job, or an extension's.
+* A transaction keeps a session's writes until `Commit`, which stores all of them or none, even across a crash.
 
 ## The service
 
@@ -95,16 +94,16 @@ mvmini-server /var/lib/mvmini/data --host 0.0.0.0 --token-file /etc/mvmini/token
     --admin-token-file /etc/mvmini/admin-token --backup-dir /var/backups/mvmini
 ```
 
-* **A thread and a session per connection.** Every client sends the token first; tokens are compared in constant time, and a wrong one is answered only after a second.
-* **TCP always needs a token**, loopback included. Without `--token-file` or `MVMINI_TOKEN`, the server makes one into `FOLDER/server.token` (0600) and says where it is. A token file other users may read is refused.
-* **A Unix socket** needs no token: the kernel says who connects, and the server's own user, root and `--allow-uid` / `--allow-gid` are let in.
-* **An admin token** (`--admin-token-file`) is the only one that may `DeleteFile`, `SetFileSync`, `SetLimits`, `Backup` and `SetAudit`. **One token per application:** `--tokens-file` (`NAME TOKEN [admin]` a line).
-* **TLS** (`--tls-cert`, `--tls-key`; PEM, the key PKCS#8) uses the system's OpenSSL 3, loaded when first needed. Clients call `ConnectTo('tls:dbhost:7171', Token, CaFile)`; the tools take `tls:HOST:PORT` with `$MVMINI_TLS_CA`.
-* **Synced writes share their flushes**: a write is acknowledged once it is on the disk, and one flush covers every session waiting for it.
-* **An error ends a session, never the server**; an exception in an extension or a hook fails that one command.
-* **Lua commands:** `--lua-dir DIR` makes every `NAME.lua` in DIR a set of commands, with no new build (Lua 5.4, loaded only then).
-* **systemd:** `service/mvmini.service` runs one server; `service/mvmini@.service` runs one per database folder (`systemctl enable --now mvmini@library`), each with its own port and token. See [service/README.md](service/README.md).
-* **Your own server:** `TMvService` (unit `MvEmbedded`) serves a folder from a thread of your program, with your extensions and hooks. `server/custom_server.pas` is the server with the example extensions built in, `bin/custom-server`.
+* Each connection is a session with its own thread, locks and transaction.
+* TCP always needs a token, loopback included. Without `--token-file` or `MVMINI_TOKEN`, the server makes one in `FOLDER/server.token` (mode 0600) and prints where it is.
+* A Unix socket admits the server's own user, root and those named with `--allow-uid` and `--allow-gid`. It needs a token only if the server was given one.
+* With `--admin-token-file`, only admin sessions may `DeleteFile`, `SetFileSync`, `SetLimits`, `Backup` and `SetAudit`. `--tokens-file` gives each application its own token (`NAME TOKEN [admin]` a line).
+* TLS (`--tls-cert`, `--tls-key`) uses the system's OpenSSL 3. Clients connect to `tls:HOST:PORT`; the tools read the certificate to trust from `$MVMINI_TLS_CA`.
+* `--lua-dir DIR` makes every `NAME.lua` in DIR a set of server-side commands (Lua 5.4).
+* `service/` has systemd units for one server, or one per database folder: see [service/README.md](service/README.md).
+* `TMvService` (unit `MvEmbedded`) serves a folder from a thread of your own program, with your extensions and hooks. `server/custom_server.pas` (`bin/custom-server`) is a server with the example extensions built in.
+
+Chapter 10 of the book covers the service in full.
 
 ## Extensions and hooks
 
@@ -112,55 +111,45 @@ An extension is a Pascal function compiled into your server; clients in any lang
 
 ```pascal
 function PostOrder(Db: TMvDatabase; const Args: string; var Result_: string; var Msg: string): LongInt;
-{ Db is bound to the CALLING session: ReadU, Write, Find, ReadNamed ... as that client }
+{ Db is bound to the calling session: ReadU, Write, Find, ReadNamed ... as that client }
 ...
 RegisterExtension('ORDERS.POST', @PostOrder);              { unit MvExt, at start-up }
 
 St := Db.CallExtension('ORDERS.POST', Join([Cust, Item, '2']), OrderId);   { any client }
 ```
 
-`extensions/` has `orders.pas` (ORDERS.POST), `accounts.pas` (ACCOUNTS.TRANSFER: two locks and a transaction in one round trip), `search.pas` (SEARCH.CONTAINS, SEARCH.COUNT) and a write hook, `bookkeys.pas`; `extensions/lua/accounts.lua` is ACCOUNTS.TRANSFER as a Lua command. A write hook (`RegisterHook('BOOKS', @Before, @After)`) runs on every write of a file from every session, and may change the record or refuse the write (`MV_REFUSED`).
+`extensions/` has `orders.pas` (ORDERS.POST), `accounts.pas` (ACCOUNTS.TRANSFER: two locks and a transaction in one round trip), `search.pas` (SEARCH.CONTAINS, SEARCH.COUNT) and a write hook, `bookkeys.pas`. `extensions/lua/accounts.lua` is ACCOUNTS.TRANSFER as a Lua command. A write hook (`RegisterHook('BOOKS', @Before, @After)`) runs on every write of a file from every session, and may change the record or refuse the write (`MV_REFUSED`).
 
 ## Programs
 
-`build.sh` puts them in `bin/`; `install.sh` installs them as `mvmini-NAME` (and `mvcsv`, `mvdict`, `mvbank`). `WHERE` is a folder (opened in the program), or a server: `HOST:PORT`, `tls:HOST:PORT` or `unix:/PATH`, with the token from `$MVMINI_TOKEN`.
+`build.sh` puts them in `bin/`; `install.sh` installs them as `mvmini-NAME` (and `mvcsv`, `mvdict`, `mvbank`). `WHERE` is a folder, opened in the program, or a server: `HOST:PORT`, `tls:HOST:PORT` or `unix:/PATH`, with the token from `$MVMINI_TOKEN`. Each program prints its usage with `--help`.
 
 | Program | What it shows |
 |---|---|
-| `hello [WHERE]` | open, write, read: the smallest program |
+| `hello [WHERE]` | open, write, read |
 | `marks`, `dates` | the dynamic-array functions; the conversion codes, both ways |
 | `dump WHERE FILE` | every record, labelled and converted through the dictionary |
-| `counter [N] [WHERE]` | a shared counter under a record lock; run several at once and none of their increments is lost |
+| `counter [N] [WHERE]` | a shared counter under a record lock |
 | `example-client [WHERE]`, `contacts [WHERE]` | a client's first steps; a dictionary, named fields and an index on a multivalued field |
-| **`library WHERE`** | a library catalog with loans: multivalued authors, associated borrowers and due dates, indexes, locks in a fixed order |
-| **`mvcsv import\|export WHERE FILE ...`** | CSV in (RFC 4180, header row → dictionary) and CSV or JSON out, through the conversions |
-| **`mvdict WHERE FILE ...`** | the dictionary from the command line |
-| **`mvbank [...]`** | a multi-threaded load test that checks itself; `--server-side` does each transfer with ACCOUNTS.TRANSFER |
-| **`bench [N] [WHERE]`** | times the common operations |
+| `library WHERE` | a library catalog with loans: multivalued authors, associated borrowers and due dates, indexes, locks in a fixed order |
+| `mvcsv import\|export WHERE FILE ...` | CSV in (RFC 4180, header row to dictionary) and CSV or JSON out, through the conversions |
+| `mvdict WHERE FILE ...` | the dictionary from the command line |
+| `mvbank [...]` | a multi-threaded load test that checks its own result; `--server-side` does each transfer with ACCOUNTS.TRANSFER |
+| `bench [N] [WHERE]` | times the common operations |
 | `mvbrowser [WHERE [FILE [ID]]]` | a Lazarus window that browses and edits records through the dictionary (`lazarus/mvbrowser`) |
 
 ## Clients
 
-All of them speak the wire protocol to `mvmini-server`, have the same calls, the same record functions and conversions (with the same answers), and the example programs in their language. `install.sh` installs them.
+Each client speaks the wire protocol to `mvmini-server` and has the same calls, record functions and conversions. `install.sh` installs them.
 
-* **Python:** `clients/python/mvmini.py`, one file of standard-library Python 3.8+; failures raise `MvError`. Programs as `mvmini-py-NAME`. It reaches MV Mini through `mvmini-server` (`mvmini.connect`) or opens a folder in its own process (`mvmini.open_folder`, through `bin/libmvmini.so`, which `./build.sh` makes and `install.sh` puts beside `mvmini.py`). The same library, with its C API in `libmvmini/libmvmini.h`, embeds MV Mini in C programs and LuaJIT. [clients/python/README.md](clients/python/README.md)
-* **Lua:** `clients/lua/mvmini.lua` for Lua 5.1–5.4 and LuaJIT, through LuaSocket or nginx's cosockets; also the server side of Lua commands and an HTTP/JSON gateway for nginx. [clients/lua/README.md](clients/lua/README.md)
-* **tiko:** `clients/tiko/mvmini`, the `Database` API of MV Mini 0.2 as a client; programs as `mvmini-tiko-NAME`. [clients/tiko/README.md](clients/tiko/README.md)
+* Python: `clients/python/mvmini.py`, one file of standard-library Python 3.8+. It can also open a folder in its own process (`mvmini.open_folder`), through `bin/libmvmini.so`. See [clients/python/README.md](clients/python/README.md).
+* Lua: `clients/lua/mvmini.lua` for Lua 5.1–5.4 and LuaJIT, with the server side of Lua commands and an HTTP/JSON gateway for nginx. See [clients/lua/README.md](clients/lua/README.md).
+* tiko: the module `clients/tiko/mvmini`. See [clients/tiko/README.md](clients/tiko/README.md).
+* C: `libmvmini.so` embeds MV Mini in C programs and LuaJIT; its API is in `libmvmini/libmvmini.h`.
 
 ## Behind nginx
 
-nginx can stand in front of `mvmini-server` in two ways: `stream {}` passes the binary protocol on (adding TLS, limits and logs, with the clients unchanged), and the HTTP/JSON gateway `clients/lua/mvmini_http.lua` (lua-nginx-module or OpenResty) turns `GET /mv/FILE/ID`, `PUT`, `PATCH` and `DELETE` into MV Mini calls, with fields named by the dictionary. [examples/nginx](examples/nginx/README.md) has worked examples, each with a `run.sh` that starts the servers and nginx as your own user in a scratch folder, sends real requests and checks the answers:
-
-| example | |
-|---|---|
-| `tls-stream` | nginx ends TLS for the binary protocol; the server stays on loopback |
-| `several-databases` | one server per folder, each on its own port and URL path (with `mvmini@NAME`) |
-| `json-gateway` | the gateway, with a read-only and a read-write location on their own tokens |
-| `access-control` | passwords, address lists and client certificates in front of the gateway |
-| `web-page` | a contacts browser in plain HTML and JavaScript on the gateway |
-| `limits` | rate, concurrency, body size and timeouts (429, 503, 413) |
-| `unix-socket` | nginx to the server over a Unix socket, and the permissions that takes |
-| `systemd` | units running nginx with an `mvmini@` instance, ordered and tied together |
+nginx can stand in front of `mvmini-server` in two ways. Its `stream` module passes the binary protocol on, adding TLS, limits and logs, with the clients unchanged. The HTTP/JSON gateway `clients/lua/mvmini_http.lua` (lua-nginx-module or OpenResty) turns `GET /mv/FILE/ID`, `PUT`, `PATCH` and `DELETE` into MV Mini calls, with fields named by the dictionary. [examples/nginx](examples/nginx/README.md) has eight worked examples, each with a `run.sh` that starts the servers and nginx as your own user, sends requests and checks the answers:
 
 ```bash
 examples/nginx/run-all.sh       # after ./build.sh; needs nginx with the stream and Lua modules
@@ -168,35 +157,20 @@ examples/nginx/run-all.sh       # after ./build.sh; needs nginx with the stream 
 
 ## Storage
 
-A database is a folder: `mvmini.lock` (the one program that owns it holds an exclusive lock on it), `_catalog.mvf` (files, indexes, dictionaries, limits, sequences, the format number), one `NAME.mvf` per file, `_journal.mvj` only while a transaction over several files is being stored, and `server.token` when the server made its own. Everything is its owner's alone (folders 0700, files 0600).
+A database is a folder: `mvmini.lock` (held by the one program that owns the folder), `_catalog.mvf` (files, indexes, dictionaries, limits, sequences), one `NAME.mvf` per file, `_journal.mvj` while a transaction over several files is being stored, and `server.token` when the server made its own. Folders are created with mode 0700 and files with 0600.
 
-Each `.mvf` is an append-only log of CRC-checked entries. A write is one append and a flush (`--no-sync` or `Open(Folder, False)` for speed instead). After a crash a torn entry at the end is cut off; damage with good entries after it gives `MV_CORRUPT` and leaves the file alone. Old copies are reclaimed by `Compact`, or by themselves once more than half of a file over 1 MB is dead. `Backup` copies a consistent folder while writes go on. The book's appendix B has the format byte by byte.
+Each `.mvf` is an append-only log of CRC-checked entries. A write is one append and a flush (`--no-sync` or `Open(Folder, False)` trades the flush for speed). After a crash a torn entry at the end is cut off; damage with good entries after it gives `MV_CORRUPT` and leaves the file alone. Old copies are reclaimed by `Compact`, or automatically once more than half of a file over 1 MB is dead. `Backup` copies a consistent folder while writes go on.
 
-## Limits
-
-| Thing | Limit |
-|---|---|
-| file and field names | 1–64 characters: a letter, then letters, digits, `_ . -` |
-| record ids | 1–255 bytes of UTF-8, no marks or control characters |
-| a record | about 256 MB, or the file's own limit (`SetLimits`) |
-| a wire message | 300 MB; a larger answer gets `MV_TOO_LARGE` and the connection stays |
-| sessions on a server | one thread each; at most 512 connections at once, 16 of them still to give their token |
-| a transaction | 100,000 writes and 256 MB; past that a write gets `MV_TOO_LARGE` |
-| a token off loopback | at least 16 bytes |
-| before the token is accepted | 64 KB, within 10 seconds of connecting |
-| numbers in a command | −2,147,483,648 to 2,147,483,647 (field numbers, page sizes, waits, limits); a larger one gets `MV_BAD_ARGUMENT`, never a wrapped value |
-| a Lua command | `--lua-max-steps` instructions a call (default 100 million), `--lua-max-mb` of memory a session (default 64) |
-
-What MV Mini leaves out on purpose (a query language, a report writer, computed dictionary fields, users and permissions inside the database, replication) is listed in chapter 1 of the book.
+Chapter 16 of the book covers storage and operations, chapter 17 lists the limits, and appendix B gives the file formats.
 
 ## Tests
 
 ```bash
-./build.sh test                 # bin/selftest, then bin/test_mvmini
+./build.sh test                 # bin/selftest, bin/test_mvmini, and bin/test_libmvmini with a C compiler
 ```
 
-* **`bin/selftest`** tests the units in its own process: dynamic arrays and conversions; the embedded database (records, indexes, the dictionary, persistence, crash-tail repair, compaction); a service run in-process (sessions, mandatory locks, lock waits, tokens and admin rights, Unix sockets, TLS, the connection limits, StopServe); transactions and the journal, hooks, watches, backup, audit, extensions and Lua. It serves on ports 7701-7708.
-* **`bin/test_mvmini`** starts `bin/mvmini-server` over TCP, a Unix socket and TLS, and tests the client against it.
+* `bin/selftest` tests the units in its own process, including a service run in-process on ports 7701-7708.
+* `bin/test_mvmini` starts `bin/mvmini-server` over TCP, a Unix socket and TLS, and tests the client against it.
 * Each client has its own tests: `python3 clients/python/test_mvmini.py`, `lua5.4 clients/lua/test_mvmini.lua`, and the tiko client's `bin/test_mvmini` in `clients/tiko`.
 
 The TLS tests need `openssl`, and the Lua ones Lua 5.4; each set is skipped without them.
@@ -214,31 +188,32 @@ programs/        hello marks dates dump counter example-client contacts library 
                  mvbank bench
 examples/        embedded.pas; nginx/: mvmini-server behind nginx, eight examples with run.sh
 lazarus/         mvbrowser: a Lazarus record browser
+libmvmini/       the engine as a C library (libmvmini.so): libmvmini.pas, libmvmini.h, a C test
 tests/           selftest.pas, test_mvmini.pas
 clients/python/  mvmini.py, its tests and programs
 clients/lua/     mvmini.lua + mvrec.lua (the client), mvserver.lua (Lua commands in the server),
                  mvmini_http.lua + nginx/ (the HTTP/JSON gateway), test_mvmini.lua
 clients/tiko/    the tiko client module, its tests and programs; install-into-tiko.sh
 service/         systemd units: mvmini.service, mvmini@.service (one server per database)
-book/            Using the MV Mini System (PDF, the HTML it is made from, make-book.sh)
+book/            Using the MV Mini System (the PDF, its HTML source, make-book.sh)
 bin/             what build.sh makes
 build.sh         builds everything with fpc; ./build.sh test also runs the tests
 install.sh       installs the server, programs, units and clients; uninstall.sh removes them
 make-release.sh  builds dist/mvmini-VERSION.zip
-CHANGES.md       what changed in each version
+CHANGES.md       release notes
 ```
 
 ## The book
 
-*Using the MV Mini System* (`book/Using-MV-Mini.pdf`) covers all of this at length, with every example taken from the real sources. `book/make-book.sh` rebuilds it after `./build.sh`: it runs the programs to capture their output, puts the sources in, and prints the PDF with headless Chrome.
+*Using the MV Mini System* (`book/Using-MV-Mini.pdf`) is the full documentation. Its examples are taken from the sources in this tree. `book/make-book.sh` rebuilds it after `./build.sh`: it runs the programs to capture their output and prints the PDF with headless Chrome.
 
 ## Changes
 
-What changed in each version is in [CHANGES.md](CHANGES.md).
+Release notes are in [CHANGES.md](CHANGES.md).
 
 ## License
 
 Copyright (c) 2026, Donald Montaine.
 
-* **The software** is under the [BSD 2-Clause License](LICENSE). That covers every program, library unit, script, client, example, test and build file, including code shown in the book.
-* **The documentation** is under [CC BY-SA 4.0](LICENSE-docs). That covers the book, this README and the other Markdown files.
+* The software is under the [BSD 2-Clause License](LICENSE). That covers every program, library unit, script, client, example, test and build file, including code shown in the book.
+* The documentation is under [CC BY-SA 4.0](LICENSE-docs). That covers the book, this README and the other Markdown files.

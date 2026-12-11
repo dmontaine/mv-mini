@@ -2,7 +2,7 @@
 
     * a book must have a title (field 1): a write without one is refused (MV_REFUSED)
     * field 8 is kept as the authors (field 2) in upper case, so an index on field 8 finds
-      an author in any case -- the program no longer has to fill it in itself
+      an author in any case, without the program having to fill it in
 
   A hook runs inside the engine on every write of its file, from every session.  So the rule
   holds whoever writes: a client cannot forget it.  A hook must be quick and must not call a

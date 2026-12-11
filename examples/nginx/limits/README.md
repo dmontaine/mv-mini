@@ -18,7 +18,7 @@ waited 2 s for the lock) and 2 × 503 (refused at once); a 30 KB body is 413; on
 port a third session is closed, a session quiet for 4 s is cut (`proxy_timeout 3s`) and one
 that keeps talking is not.
 
-The numbers are small so the script can reach them. For real, pick them from your traffic,
+The numbers are small so the script can reach them. In production, pick them from your traffic,
 and give `proxy_timeout` more than the longest `WaitChange` or pause your clients make (1h).
 The server has limits of its own besides (book chapter 10): 512 connections, 16 waiting to
 sign in, 10 s to do so, a wrong token answered only after a second.

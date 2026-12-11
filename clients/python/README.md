@@ -35,7 +35,7 @@ what the MV Mini tools take:
 |---|---|
 | `"127.0.0.1:7171"`, `"[::1]:7171"` | TCP: a token is always needed |
 | `"tls:dbhost:7171"` | TCP with TLS: the server's certificate is checked against the system's roots plus `ca_file`, and its name against the host (or `server_name`) |
-| `"unix:/run/mvmini/mvmini.sock"` | a Unix socket: no token; the server checks who you are |
+| `"unix:/run/mvmini/mvmini.sock"` | a Unix socket: the server checks which user connects, and asks for a token only if it was given one |
 
 `Database()` then `use_tls()`, `connect(host, port, token)` and `connect_to(where, ...)` do the same in
 steps. `reconnect()` connects again (a new session), `close()` or the `with` block ends the session.
@@ -53,21 +53,21 @@ The MV Mini names in snake case: `read`, `read_u`, `write`, `write_u`, `delete`,
 
 Where Python does it differently:
 
-* **Failures raise** `mvmini.MvError`, with `.status` (an `MV_` number, as `mvmini-server` answers) and `.message`.
+* Failures raise `mvmini.MvError`, with `.status` (an `MV_` number, as `mvmini-server` answers) and `.message`.
   The common ones have their own classes: `NotFound`, `Locked`, `Changed`, `Denied`,
   `ConnectionLost`. `exists()` and `in_transaction()` answer `True` or `False`.
-* **Records are `str`**: dynamic arrays with `mvmini.FM`, `VM` and `SVM` between their parts.
+* Records are `str`: dynamic arrays with `mvmini.FM`, `VM` and `SVM` between their parts.
   `fields(rec)`, `join(list)`, `extract(rec, f, v, s)` and `replace(rec, f, v, s, value)` take
   them apart and put them together, counting from 1 as MV Mini does.
-* **Lists are lists**: `select_all`, `find` and the rest return Python lists of ids.
+* `select_all`, `find` and the other listing calls return Python lists of ids.
   `read_many(file, ids)` returns the records in order, `None` for each one that isn't there.
   `write_many` takes a dict or `(id, record)` pairs. `wait_change` returns `(file, id, "W"|"D")`
   tuples. `list_indexes` returns `(field, conversion)` pairs, `get_dictionary` a dict.
-* **Extras**: `get(file, id, default=None)` and `get_u` give `None` for a missing record, instead of
+* Python-only additions: `get(file, id, default=None)` and `get_u` give `None` for a missing record, instead of
   raising. `iter_ids(file)` walks a file a page at a time. `db.transaction()` is a context manager
   that commits, or rolls back on an exception.
 
-Waits are milliseconds, as everywhere in MV Mini. One `Database` is one session, with its own locks and
+Waits are in milliseconds. One `Database` is one session, with its own locks and
 transaction. Threads may share one, since a lock keeps their requests apart, but a thread that
 needs locks of its own needs its own `Database`.
 
@@ -95,7 +95,7 @@ is opened embedded (below).
 
 ## Embedded
 
-`mvmini.open_folder(path, sync_writes=True)` opens a database folder **in your own process**, as
+`mvmini.open_folder(path, sync_writes=True)` opens a database folder in your own process, as
 a Pascal program's `TMvEmbeddedDb` does: no server, no token, no network. It gives the same kind
 of `Database` as `connect()`, with the same calls, answers and errors, so code written for one
 works with the other.
@@ -132,16 +132,15 @@ with mvmini.open_folder("./data") as db:      # made if missing
   hooks are not available embedded from Python (`call` answers `MV_NO_EXTENSION`); use a server
   for those. `is_remote()` is `False`. A wait inside the library (a long `read_u` or
   `wait_change`) finishes before Ctrl-C is seen.
-* **WHERE.** `open_where(where, token)` and `connect_env` take either kind, by the rule of every MV
-  Mini program (`is_folder_where`): `unix:PATH` is a server's socket; a WHERE with a `:` and no
+* **WHERE.** `open_where(where, token)` and `connect_env` take either kind, by the rule the MV
+  Mini programs use (`is_folder_where`): `unix:PATH` is a server's socket; a WHERE with a `:` and no
   `/` is a server (`HOST:PORT`, `tls:HOST:PORT`); anything else is a folder (`./data`, `data`,
   `/srv/mv`; `./a:b` for a name with a colon).
 
-Calls from Python cost about half what they cost through a local server: on this machine a
-`read` of a small record takes about 6 µs embedded, 11 µs over a Unix socket and 12 µs over TCP.
-Writes that wait for the disk (`sync_writes=True`) cost the same either way.
+Embedded calls skip the round trip to a server, so reads are faster. Writes that wait for the
+disk (`sync_writes=True`) cost the same either way.
 
-The library's C face, for C, LuaJIT's FFI or any other language, is `libmvmini/libmvmini.h` in the
+The library's C API, for C, LuaJIT's FFI or any other language, is `libmvmini/libmvmini.h` in the
 source tree.
 
 ## The programs
@@ -157,18 +156,17 @@ defaults to `$MVMINI_WHERE`, then 127.0.0.1:7171.
 | `marks.py` | the dynamic-array functions (no server needed) |
 | `dates.py` | the conversions, both ways (no server needed) |
 | `dump.py WHERE FILE` | every record, labelled and converted by the dictionary |
-| `counter.py [N] [WHERE]` | a shared counter under a lock: run several at once, nothing is lost |
+| `counter.py [N] [WHERE]` | a shared counter under a lock: run several at once and no increment is lost |
 | `example_client.py [WHERE]` | a client's first steps (the Pascal `example-client`) |
 | `contacts.py [WHERE]` | the Pascal `contacts`: dictionary, named fields, an index on a multivalued field |
 | `library.py WHERE` | the interactive library: loans, associated fields, locks in a fixed order |
 | `mvcsv.py import\|export WHERE FILE ...` | CSV in and out, JSON out |
 | `mvdict.py WHERE FILE VERB ...` | look after a dictionary |
-| `mvbank.py [--connect WHERE] ...` | the load test that proves itself, its workers threads with sessions of their own (a folder works too); it starts `mvmini-server` itself without `--connect` |
+| `mvbank.py [--connect WHERE] ...` | the load test that checks its own result; each worker is a thread with a session of its own (a folder works too); without `--connect` it starts `mvmini-server` itself |
 | `bench.py [N] [WHERE]` | times the common operations, the same steps as the Pascal bench |
 
-They give the same output as the Pascal programs (hello, contacts, example_client, marks, dates,
-dump, library, mvcsv and mvdict were compared line for line, on folders and through a server),
-and library and mvbank work on the same files as the Pascal versions, respecting their locks.
+They give the same output as the Pascal programs, and library and mvbank work on the same files
+as the Pascal versions, respecting their locks.
 After `install.sh` each one is a command: `mvmini-py-library`, `mvmini-py-mvcsv` and so on.
 There is no Python custom-server: extensions are Pascal units built into a server, or Lua scripts
 run by `mvmini-server --lua-dir`; Python calls either with `call`.

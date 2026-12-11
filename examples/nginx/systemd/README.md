@@ -5,7 +5,7 @@ It checks them instead, with `systemd-analyze verify` (the units, beside
 `service/mvmini@.service`) and `nginx -t` (the configuration, its `/etc`, `/run` and `/var`
 paths pointed into a scratch folder).
 
-Two ways, depending on whether nginx is there for MV Mini alone.
+There are two setups, depending on whether nginx serves MV Mini alone.
 
 ## An nginx of its own: mvmini-nginx.service
 

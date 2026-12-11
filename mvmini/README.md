@@ -1,8 +1,8 @@
 # The MV Mini units
 
 MV Mini is a set of Free Pascal units (FPC 3.2, `{$mode objfpc}{$H+}`). A program uses one or
-two of them; the rest are what those two stand on. The comment at the top of each unit is its
-full description, and the book (`book/Using-MV-Mini.pdf`) covers the API chapter by chapter.
+two of them, `MvMini` and `MvEmbedded`; the others are their implementation. The comment at the
+top of each unit describes it in full, and the book (`book/Using-MV-Mini.pdf`) documents the API.
 
 | Unit | What it is | You use it for |
 |---|---|---|
@@ -16,7 +16,7 @@ full description, and the book (`book/Using-MV-Mini.pdf`) covers the API chapter
 | `MvProto` (`mvproto.pas`) | the commands, the one dispatcher every call goes through, lock and change waits, and the wire format | used by the rest |
 | `MvEngine` (`mvengine.pas`) | one open database folder: the catalog, locks and their queues, transactions and the journal, indexes, the dictionary, watches, audit, backup, hooks, group commit | used by the rest; the type of a write hook (`TMvBeforeWrite`, `TMvAfterWrite`) |
 | `MvStore` (`mvstore.pas`) | one file's append-only log: CRC-32 entries, recovery after a crash, growing ahead, compaction, deferred flushes | used by `MvEngine` |
-| `mvmini_client.pas`, `mvmini_client.lpk` | the Lazarus package of the client units (`MvMini`, `MvTls`); Lazarus writes the `.pas` | Lazarus projects |
+| `mvmini_client.pas`, `mvmini_client.lpk` | the Lazarus package of the units; Lazarus writes the `.pas` | Lazarus projects |
 
 The units depend on each other in one direction only: `MvMini` ← `MvEngine` ← `MvProto`,
 `MvExt`, `MvServe`, `MvLua` ← `MvEmbedded`.
@@ -69,16 +69,16 @@ free it.
 `TMvService.Create(Folder, Host, Port, Token).Start(ErrMsg)` from your program, or call `Serve`
 (unit `MvServe`) as the whole program, as `server/custom_server.pas` does.
 
-Rules worth knowing:
+Rules:
 
-* **Every call returns a status** (`MV_OK` or the reason); `LastError` says why. Nothing raises.
-* **Answers are `out` parameters**, which Pascal empties on the way in: don't pass the same
+* Every call returns a status (`MV_OK` or the reason); `LastError` says why. Nothing raises.
+* Answers are `out` parameters, which Pascal empties on the way in: don't pass the same
   variable as input and answer (`OConv(S, Code, S)` gives `''`).
-* **One `TMvDatabase` is one session**, for one thread at a time. Give each thread its own
+* One `TMvDatabase` is one session, for one thread at a time. Give each thread its own
   (for an embedded database, `OpenSession`), and put `cthreads` first in the program's `uses`.
-  A server does well to add `cmem` after it: the C library's memory manager shares its heap
+  A server should add `cmem` after it: the C library's memory manager shares one heap
   between threads.
-* **Hooks and extensions** run where the writes are stored: in an embedded program, or in the
+* Hooks and extensions run where the writes are stored: in an embedded program, or in the
   server. On a connected database, `RegisterHook` answers `MV_BAD_ARGUMENT`.
 
 ## In Lazarus

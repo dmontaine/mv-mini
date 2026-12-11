@@ -10,7 +10,6 @@
 #   (TIKO/pkg/vendor/mvmini).  Without that list (an install from before it existed) it removes
 #   the same things from the default places, or from those given with --prefix, --pascal-dir,
 #   --python-dir, --lua-dir and --tiko, as install.sh would have put them.
-#   Earlier releases' names go too: the mvmini-pas-* commands in --prefix.
 #   --dry-run   only says what it would remove
 #
 # Your data is never touched: no folder of MV Mini files is removed, nor this unpacked release.

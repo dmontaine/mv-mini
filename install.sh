@@ -4,7 +4,7 @@
 #   ./install.sh [--prefix DIR] [--pascal-dir DIR] [--python-dir DIR] [--lua-dir DIR]
 #                [--tiko DIR] [--tiko-options OPTS] [--build]
 #                [--no-programs] [--no-pascal] [--no-python] [--no-lua] [--no-tiko]
-#                [--no-test] [--no-parity]
+#                [--no-test]
 #
 #   build     bin/ is built with ./build.sh (Free Pascal: sudo apt install fpc) when it is missing,
 #             or always with --build; otherwise the prebuilt linux x86-64 programs in bin/ are used
@@ -34,8 +34,7 @@
 #             $TIKO_OPTIONS) is handed to `tiko build --options`, e.g. "-p DIR" for a library path.
 #   test      at the end: bin/selftest (in a temporary folder), the Pascal client tests, the
 #             Python tests, the Lua tests (with lua5.4 and LuaSocket), the tiko client's tests
-#             (when built), then tests/parity/run.sh if this tree has it (development only; skip it
-#             with --no-parity).  Each starts its own servers and stops them.
+#             (when built).  Each starts its own servers and stops them.
 #
 # Everything installed is listed in ~/.local/share/mvmini/install-manifest, which
 # ./uninstall.sh reads to take it all away again.  Nothing else is changed, and nothing

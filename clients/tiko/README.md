@@ -1,8 +1,8 @@
 # mvmini for tiko
 
 The tiko client of `mvmini-server`: the `mvmini` module, which speaks the wire protocol of the
-book's appendix A and has the whole tiko `Database` API of MV Mini 0.2, every call made by the
-server. Programs written for MV Mini 0.2 that connected to a server compile unchanged.
+book's appendix A. Its `Database` type has the calls of the Pascal `TMvDatabase`, with the same
+names, arguments and status codes.
 
 ```freebasic
 #import "vendor/mvmini"
@@ -60,7 +60,7 @@ The module needs nothing beyond tiko's standard library (`std/net`, `std/tls`, `
 |---|---|
 | `"127.0.0.1:7171"`, `"[::1]:7171"` | TCP: a token is always needed |
 | `"tls:dbhost:7171"` | TCP with TLS: the server's certificate is checked against the system's roots plus `caFile`, and its name against the host (or `UseTls`'s `serverName`) |
-| `"unix:/run/mvmini/mvmini.sock"` | a Unix socket: no token; the server checks who you are |
+| `"unix:/run/mvmini/mvmini.sock"` | a Unix socket: the server checks which user connects, and asks for a token only if it was given one |
 
 TLS needs a thread with at least 256 KB of stack. The main thread has 8 MB; start others with
 `threadcreate( @proc, param, 1024 * 1024 )`, or `Connect` refuses TLS with `MV_BAD_ARGUMENT`
@@ -88,18 +88,15 @@ one failed and `LastStatus( )` gives its number. Results come back through `byre
 * **Changes and operations**: `Watch`, `Unwatch`, `WaitChange`, `Stats`, `Backup`, `SetAudit`, `GetAudit`.
 * **Extensions**: `CallExtension( command, args, result )` and `ListExtensions` run the server's
   own commands: built into a server program, or Lua scripts (`mvmini-server --lua-dir`).
-* **One command as the wire has it**: `Exec( args, results )`, with `args[0]` a `CMD_` number.
+* **One command by number**: `Exec( args, results )`, with `args[0]` a `CMD_` number.
 
 Lists come back as dynamic arrays with `FM` between the entries: `DCount( list, FM )` and
 `Part( list, FM, i )` walk them. One `Database` is one session (one connection) with its own
 locks, transaction and watches, used by one thread at a time: give each thread its own.
 
-**What went with the embedded engine.** MV Mini is now served by the Free Pascal
-`mvmini-server`, and this module is only its client. `Open`, `OpenSession`, `RegisterHook`,
-`UnregisterHook`, `Serve`, `RegisterExtension` and `EnableLua` are gone, with the engine,
-the store and the server they belonged to. A program that opened a folder connects to a
-server instead; hooks and extensions belong in the server (Lua scripts with `--lua-dir`, or
-Pascal extensions built into it).
+The module is a client only. It has no embedded mode (`Open`, `OpenSession`), and it cannot
+register hooks or extensions: those go into the server, as Lua scripts (`--lua-dir`) or as
+Pascal extensions built into it.
 
 ## Without a server
 
@@ -120,9 +117,9 @@ These run in your program:
 
 ## The programs
 
-`programs/` has the MV Mini example programs. They take `HOST:PORT`, `tls:HOST:PORT` or
-`unix:/PATH` where the 0.2 programs took a folder, and the same arguments as the Python and
-Pascal versions; where WHERE is optional it defaults to `$MVMINI_WHERE`, then 127.0.0.1:7171.
+`programs/` has the MV Mini example programs in tiko, with the same arguments as the Pascal
+and Python versions. Their WHERE is a server: `HOST:PORT`, `tls:HOST:PORT` or `unix:/PATH`.
+Where WHERE is optional it defaults to `$MVMINI_WHERE`, then 127.0.0.1:7171.
 The token comes from `$MVMINI_TOKEN`, extra TLS roots from `$MVMINI_TLS_CA`.
 
 | program | what it shows |
@@ -131,18 +128,17 @@ The token comes from `$MVMINI_TOKEN`, extra TLS roots from `$MVMINI_TLS_CA`.
 | `marks` | the dynamic-array functions (no server needed) |
 | `dates` | the conversions, both ways (no server needed) |
 | `dump WHERE FILE` | every record, labelled and converted by the dictionary |
-| `counter [N] [WHERE]` | a shared counter under a lock: run several at once, nothing is lost |
-| `example_client [WHERE]` | the 0.2 example-client |
-| `contacts [WHERE]` | the 0.2 example-embedded: dictionary, named fields, an index on a multivalued field |
+| `counter [N] [WHERE]` | a shared counter under a lock: run several at once and no increment is lost |
+| `example_client [WHERE]` | a client's first steps (the Pascal `example-client`) |
+| `contacts [WHERE]` | the Pascal `contacts`: dictionary, named fields, an index on a multivalued field |
 | `library WHERE` | the interactive library: loans, associated fields, locks in a fixed order |
 | `mvcsv import\|export WHERE FILE ...` | CSV in and out, JSON out |
 | `mvdict WHERE FILE VERB ...` | look after a dictionary |
-| `mvbank [--connect WHERE] ...` | the load test that proves itself; without `--connect` it starts `mvmini-server` itself (`$MVMINI_SERVER`, else beside it, else the repository's `bin/`, else on the PATH) and stops it at the end |
+| `mvbank [--connect WHERE] ...` | the load test that checks its own result; without `--connect` it starts `mvmini-server` itself (`$MVMINI_SERVER`, else beside it, else the repository's `bin/`, else on the PATH) and stops it at the end |
 | `bench [N] [WHERE]` | times the common operations, the same steps as the Pascal and Python benches |
 
-Their output is the Pascal programs' line for line (all of them were compared on the same
-inputs), and library, counter and mvbank share files and locks with the Pascal and Python
-versions run against the same server. `mvbank --server-side` runs each transfer as the
+Their output is the same as the Pascal programs', and library, counter and mvbank share files
+and locks with the Pascal and Python versions run against the same server. `mvbank --server-side` runs each transfer as the
 server's `ACCOUNTS.TRANSFER`: start the server with `--lua-dir extensions/lua`.
 
 ## Building and testing
@@ -155,7 +151,7 @@ bin/test_mvmini             # needs ../../bin/mvmini-server (build.sh), or $MVMI
 
 `bin/test_mvmini` starts `mvmini-server` on temporary folders, on ports from 7820-7849, over
 TCP, on a Unix socket, with TLS and with Lua commands, and tests against it: every call, the
-conversions, CSV and JSON, and each program, run as a user would run it (mvbank with 8
+conversions, CSV and JSON, and each program (mvbank with 8
 workers, client side, with its own server and with `--server-side`). It also checks that
 `VERSION`, `PROTOCOL`, `MIN_PROTOCOL` and every `CMD_` and `MV_` number agree with the
 server's `mvmini/mvmini.pas`. It ends with `tiko client: N passed, 0 failed`, and exits 1 on

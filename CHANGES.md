@@ -1,37 +1,53 @@
 # Changes
 
-## MV Mini in Free Pascal — December 2026
+## 0.2.0 (December 2026)
 
-MV Mini is now written in Free Pascal: the server, the embedded database, the programs and the tests. The data folders, the wire protocol, the commands, the status codes and the messages are the same as before, so existing folders open unchanged and existing clients keep working.
+MV Mini 0.2.0 is a multivalue database written in Free Pascal, with an embedded mode, a server, and clients in Pascal, Python, Lua and tiko.
 
-**What changed for users**
+### What the release contains
 
-* **Licenses are recorded.** The software is under the BSD 2-Clause License (`LICENSE`); the book and documentation are under CC BY-SA 4.0 (`LICENSE-docs`). Both come with every release and install.
+* `mvmini-server`, the multi-user service, over TCP, TLS or a Unix socket, and `custom-server`, the same server with the example extensions built in.
+* The Pascal units in `mvmini/`: `MvMini` (the `TMvDatabase` client, the record functions and the conversions) and `MvEmbedded` (`TMvEmbeddedDb` for a folder opened in your program, `TMvService` for a server run from your program, `OpenWhere`), with `mvmini_client.lpk` for Lazarus.
+* Twelve example programs in `programs/`, among them `library`, `mvcsv`, `mvdict`, the load test `mvbank` and `bench`, and a Lazarus record browser in `lazarus/mvbrowser`.
+* Clients in `clients/`: Python (one file, standard library only), Lua (5.1 to 5.4 and LuaJIT) and tiko, each with the same calls, record functions and conversions. The Python and tiko clients come with the example programs in their language.
+* `libmvmini.so`, the engine as a C library (`libmvmini/libmvmini.h`). Python's `mvmini.open_folder` uses it to open a folder in the Python program's own process.
+* systemd units in `service/`: `mvmini.service` for one server, `mvmini@.service` for one server per database folder.
+* Eight worked nginx configurations in `examples/nginx`, each with a script that runs and checks it: TLS for the binary protocol, several databases, the HTTP/JSON gateway, access control, a web page, limits, Unix sockets and systemd.
+* The book, *Using the MV Mini System* (`book/Using-MV-Mini.pdf`).
 
-* **The server and the programs are Pascal.** `bin/mvmini-server` and `bin/custom-server` (the server with the example extensions built in) are Free Pascal programs with the same options and the same lines printed; `mvmini-server --version` says which version and protocols it serves. They need only the C library, plus OpenSSL 3 for TLS and Lua 5.4 for `--lua-dir`, each loaded only when used. `./build.sh` builds everything with `fpc 3.2` into `bin/`; `./build.sh test` runs the tests too.
-* **The example programs are Pascal,** in `programs/`, and take a `WHERE` again: a folder, opened in the program, or `HOST:PORT`, `tls:HOST:PORT` or `unix:/PATH`. `example_client` is now `example-client`. `install.sh` installs them as `mvmini-NAME` (and `mvcsv`, `mvdict`, `mvbank`).
-* **Embedded mode is in Pascal.** `TMvEmbeddedDb` (unit `MvEmbedded`) is a `TMvDatabase` with `Open`, `OpenSession`, `RegisterHook` and `UnregisterHook`; `OpenWhere` opens a folder or connects from one argument; `TMvService` serves a folder from a thread of your own program, with your extensions, hooks and Lua commands. Extensions are Pascal units (`RegisterExtension` in `MvExt`) or Lua scripts.
-* **The Pascal units are the API.** `mvmini/` holds them, with `mvmini_client.lpk` for Lazarus (every unit, so `uses MvEmbedded;` works in a Lazarus program too). `install.sh` puts them, the package and the example sources in `~/.local/lib/mvmini-pascal`. The Lazarus browser is `lazarus/mvbrowser`, installed as `mvmini-browser`. `mvmini/README.md` describes each unit.
-* **A tiko client.** `clients/tiko` is a tiko module with the `Database` API of MV Mini 0.2 as a client of `mvmini-server`, so tiko programs that connected to a server compile unchanged; programs that opened a folder connect instead. It has the example programs in tiko and its own tests. `install.sh` installs it into a tiko toolchain it finds (`vendor/mvmini`), with the programs as `mvmini-tiko-NAME`.
-* **Arguments are checked.** Every example program, in Pascal, Python and tiko, prints its usage for `-h` or `--help`, and refuses an unknown option, a number that isn't one, or too many arguments, with exit status 2. Before, `hello --help` made a data folder named `--help`, and `counter --help` crashed.
-* **SIGQUIT stops the server cleanly,** as SIGTERM, SIGINT and SIGHUP do.
-* **Embedded Python.** `mvmini.open_folder(path, sync_writes=True)` opens a data folder in the Python program's own process, with no server, through the engine built as a C library (`bin/libmvmini.so`, from `libmvmini/libmvmini.pas`). It gives the same `Database` as `connect()`; `open_session()` gives another session for another thread, and the folder is refused (`MV_IN_USE`) while a server or another program has it, and the other way round. The library's C API (`libmvmini/libmvmini.h`: `mv_open`, `mv_open_session`, `mv_exec`, `mv_free`, `mv_close`) mirrors the wire protocol and suits C and LuaJIT's FFI as well. The Python programs take a folder as WHERE; `connect_env` and the new `open_where` follow the WHERE rules. Embedded calls take about half the time of calls to a local server. `MvMini` no longer ignores SIGPIPE when it is built into a library.
-* **systemd:** `service/mvmini@.service` runs one server per database folder (`systemctl enable --now mvmini@library`), each with its own port and token, beside the single-server `service/mvmini.service`.
-* **nginx examples.** `examples/nginx` has eight worked setups, each with a complete `nginx.conf` and a `run.sh` that starts the servers and nginx in a scratch folder and checks real requests: TLS for the binary protocol (`tls-stream`), one server per database by port and URL path (`several-databases`), read-only and read-write gateways on their own tokens (`json-gateway`), passwords, addresses and client certificates (`access-control`), a contacts web page on the gateway (`web-page`), rate, connection and size limits (`limits`), Unix sockets (`unix-socket`), and systemd units for nginx with `mvmini@` (`systemd`). The book has a new chapter 11, "Behind nginx". The gateway's `token_file` may now be relative to nginx's prefix, and the Lua client inside nginx now connects to `unix:` addresses (it failed with "missing the port number").
-* **The book** is rewritten for Pascal, with every example taken from the real sources, a chapter on the clients, and a new appendix on the files on disk.
+### Features
 
-**Fixes from a review of the server**
+* Files of records held as UTF-8 dynamic arrays (fields, values, subvalues), with reads and writes of whole records, single fields and many records in one call.
+* Mandatory record locks that belong to a session, shared locks, file locks, lock waits served in turn, and optimistic writes (`ReadStamp`, `WriteIf`).
+* Transactions that store all of their writes or none, across files and across a crash.
+* Indexes on any field (exact, numeric, or through a conversion), with `Find`, `FindRange` and `FindPrefix`.
+* An optional dictionary with named fields and input and output conversions.
+* Change notification (`Watch`, `WaitChange`), statistics, an audit trail, online backup, sequences, and per-file limits and sync settings.
+* Extensions (Pascal functions compiled into a server, called by name from any client), server-side commands in Lua (`--lua-dir`, sandboxed, with step and memory limits), and write hooks.
+* Tokens for TCP connections, an optional admin token, a token per application (`--tokens-file`), peer checks on Unix sockets, and TLS through the system's OpenSSL 3.
 
-* **An exception no longer stops the server.** An exception in an extension fails that command with `MV_EXTENSION_FAILED` and its message; one in a before hook refuses the write (`MV_REFUSED`), and one in an after hook is ignored. Anything else that goes wrong in a session's work (running out of memory for a request, say) ends that session as if its client had gone, with one line saying why; every other session goes on.
-* **Damaged journals.** A journal whose CRC is good but whose lengths don't add up is treated as a bad journal: removed, with nothing replayed. Before, it could stop the folder from ever opening.
-* **Time zones.** `Today`, `TimeNow` and the dates in the audit trail and the example ledgers come from the C library, so every form of `TZ` works (`Europe/Berlin` as well as `:Europe/Berlin`), and a change to or from summer time is seen without a restart.
-* **Group commit.** Synced writes from many sessions share their flushes: a write is acknowledged once it is on the disk, but the flush is made without holding the database, and one flush covers every write waiting for it. Readers no longer wait behind a flush.
-* **Faster lock hand-off.** A session waiting for a lock (or for changes) sleeps until it is let go and is woken then, instead of looking again every few milliseconds.
-* **Memory.** An idle connection costs a few kilobytes instead of about 130 KB: its buffer starts small and grows with the messages it is sent, and the server uses the C library's memory manager. A client that only claims a large request costs nothing until the bytes arrive. A commit needs about 1.5 times the transaction's size in memory, not three times.
-* **Connections.** A HELLO must arrive whole within 10 seconds of connecting, however slowly it trickles in. When the server runs out of file descriptors it pauses instead of spinning.
-* **Lua sandbox.** The step limit can no longer be escaped with `pcall`, `xpcall` or coroutines; scripts may not set a `__gc` finalizer; `require` reads only from the script and client folders. A `--lua-dir` with an entry that can't be read (a dangling link) stops the server at start-up, as a script that doesn't load does.
-* **Watchers.** Each watching session's notes have a buffer of their own, so writes stay fast however far a watcher falls behind.
-* **The example extensions.** `ACCOUNTS.TRANSFER` (Pascal and Lua) works inside a caller's transaction, leaving the commit to the caller, and a failed transfer undoes only its own work and releases its locks. Numbers in the examples and in `--lua-max-steps` are read as the server reads them (`&h` forms included), and a title of a tab is a title.
-* **Smaller things.** Files are opened so that nothing the server starts inherits them. `SelectPage` with a huge count, a `SelectPage` after many inserts, a field with tens of thousands of values in one record, and closing a session that holds thousands of locks are all fast. CRC-32 is computed eight bytes at a time. `bench` with fewer than 3,000 records no longer looks up values it never wrote (in every language).
+### Behaviour to know
 
-**Speed:** where the disk's flush sets the pace, the same as before; plain reads and writes take about 0.6 of the tiko server's time, listing, index and open work 0.07 to 0.45 of it, and a folder of 200,000 records opens about three times as fast.
+* Every call returns a status; nothing raises an exception. The statuses and their numbers are the same in every client.
+* TCP always needs a token, loopback included. A server started without one makes a token in `FOLDER/server.token` and prints where it is.
+* A write is acknowledged once it is on the disk, unless syncing is turned off (`--no-sync`, `Open(Folder, False)` or `SetFileSync`). Synced writes from many sessions share their flushes.
+* A database folder is owned by one program at a time, a server or an embedded program. A second open answers `MV_IN_USE`.
+* An exception in an extension fails that command (`MV_EXTENSION_FAILED`), one in a before hook refuses the write (`MV_REFUSED`), and any other failure in a session ends that session only. The server goes on.
+* SIGTERM, SIGINT, SIGHUP and SIGQUIT stop the server cleanly.
+* `Today`, `TimeNow` and the audit trail use the local time zone, as the C library reads `TZ`.
+* Every example program prints its usage for `-h` or `--help`, and exits with status 2 for an unknown option or a bad argument.
+* The tiko module is a client only. A tiko program connects to a server; it cannot open a folder itself.
+
+### Compatibility
+
+* The folder format number is 1. A folder is the same whether a server or an embedded program opens it, in Pascal or through `libmvmini.so`, and a folder with a newer format number is refused with `MV_VERSION`.
+* The wire protocol number is 2. Clients and servers also accept protocol 1, and refuse anything else with `MV_VERSION`.
+* The Pascal, Python, Lua and tiko clients work against the same server at once and respect each other's locks.
+
+### Installation
+
+* `./install.sh` installs the server and programs into `~/.local/bin`, the Pascal units into `~/.local/lib/mvmini-pascal`, the Python and Lua clients, and the tiko client when a tiko toolchain is found. Then it runs the tests. It needs no root; `./install.sh --help` lists the options.
+* `./uninstall.sh` removes what `install.sh` installed and never touches data folders.
+* The release zip has the programs prebuilt for linux x86-64. Building from source needs Free Pascal 3.2: `./build.sh`, or `./build.sh test` to run the tests as well.
+* Optional at run time, each loaded only when used: OpenSSL 3 for TLS, Lua 5.4 for `--lua-dir`.
+* The software is under the BSD 2-Clause License (`LICENSE`). The book and the documentation are under CC BY-SA 4.0 (`LICENSE-docs`).

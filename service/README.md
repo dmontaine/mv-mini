@@ -34,8 +34,9 @@ systemctl status mvmini@library
 journalctl -u mvmini@library              # what the server printed
 ```
 
-systemd makes `/var/lib/mvmini/library` (owned by `mvmini`) the first time. The unit does not
-start without `/etc/mvmini/NAME.conf`, so a mistyped name fails at once. The settings, each
+systemd makes `/var/lib/mvmini/library` (owned by `mvmini`) the first time. Without
+`/etc/mvmini/NAME.conf` the unit is skipped (`systemctl status` shows the condition that was
+not met), so a mistyped name never starts a server on a new folder. The settings, each
 optional:
 
 | setting | default | |
@@ -43,7 +44,7 @@ optional:
 | `MVMINI_PORT` | 7171 | give each instance its own |
 | `MVMINI_HOST` | 127.0.0.1 | `0.0.0.0` for other machines (with TLS), or `unix:/run/mvmini/NAME/mvmini.sock` |
 | `MVMINI_TOKEN_FILE` | `/etc/mvmini/NAME.token` | |
-| `MVMINI_OPTIONS` | | more options: `--tls-cert F --tls-key F`, `--admin-token-file F`, `--backup-dir D`, `--lua-dir D`, `--no-sync` |
+| `MVMINI_OPTIONS` | | more options: `--tls-cert F --tls-key F`, `--admin-token-file F`, `--backup-dir D` (under `/var/lib/mvmini`, the only path the unit may write), `--lua-dir D`, `--no-sync` |
 
 ## Several servers on one machine
 
