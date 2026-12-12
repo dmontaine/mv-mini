@@ -39,4 +39,6 @@ if command -v zip >/dev/null; then
 else                                        # no zip: Python's zipfile keeps the permissions too
     ( cd "$stage" && python3 -m zipfile -c "$here/dist/$name.zip" "$name" )
 fi
+# the download page's README, beside the zip
+[ -f release/README.md ] && cp release/README.md "$here/dist/README.md"
 echo "release: $here/dist/$name.zip ($(du -h "$here/dist/$name.zip" | cut -f1))"
