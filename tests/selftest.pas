@@ -2099,6 +2099,66 @@ begin
   PutBytes(Path, Text);
 end;
 
+{ FILE NAMES (mvengine.pas): no two names that differ only in case, and no Windows device names,
+  in new files; a folder that has such a pair already (made before this rule) goes on working }
+procedure TestFileNames(const D25: string);
+const
+  DEVICES: array[0..8] of string = ('CON', 'con', 'Prn', 'AUX', 'nul', 'COM1', 'lpt9', 'CON.X', 'Com3.old.bak');
+  NOT_DEVICES: array[0..6] of string = ('CONS', 'COM', 'COM0', 'COM10', 'LPTX', 'X.CON', 'NULL');
+var
+  Db: TMvEmbeddedDb;
+  Cat, St2: TMvStore;
+  V, Marked_: string;
+  I: LongInt;
+begin
+  Db := TMvEmbeddedDb.Create;
+  try
+    CheckSt(Db.Open(D25), MV_OK, 'names: open');
+    CheckSt(Db.CreateFile('TITLES'), MV_OK, 'names: TITLES');
+    CheckSt(Db.Write('TITLES', '1', 'kept'), MV_OK, 'names: write');
+    CheckSt(Db.CreateFile('Titles'), MV_BAD_NAME, 'names: Titles refused beside TITLES');
+    Check(Pos('TITLES', Db.LastError) > 0, 'names: the message names the file there is');
+    CheckSt(Db.CreateFile('TITLES'), MV_FILE_EXISTS, 'names: the same name is still MV_FILE_EXISTS');
+    CheckSt(Db.Read('TITLES', '1', V), MV_OK, 'names: TITLES untouched');
+    CheckEq(V, 'kept', 'names: and its record');
+    CheckSt(Db.Read('Titles', '1', V), MV_NO_FILE, 'names: still case-sensitive');
+    CheckSt(Db.CreateFile('TITLES2'), MV_OK, 'names: a longer name is another name');
+    for I := 0 to High(DEVICES) do
+      CheckSt(Db.CreateFile(DEVICES[I]), MV_BAD_NAME, 'names: device ' + DEVICES[I]);
+    for I := 0 to High(NOT_DEVICES) do
+      CheckSt(Db.CreateFile(NOT_DEVICES[I]), MV_OK, 'names: no device ' + NOT_DEVICES[I]);
+    CheckSt(Db.DeleteFile('TITLES2'), MV_OK, 'names: delete');
+    CheckSt(Db.CreateFile('Titles2'), MV_OK, 'names: free again in another case');
+    Db.Close;
+
+    { a folder from before the rule with both names: Titles put there as its CreateFile did }
+    Cat := TMvStore.Create;
+    St2 := TMvStore.Create;
+    try
+      CheckSt(Cat.Open(D25 + '/_catalog.mvf'), MV_OK, 'names: the catalog');
+      Marked_ := '';
+      CheckSt(Cat.Get('TITLES', Marked_), MV_OK, 'names: its record');
+      CheckSt(Cat.Put('Titles', Marked_), MV_OK, 'names: a pair in it');
+      CheckSt(St2.Open(D25 + '/Titles.mvf'), MV_OK, 'names: its data file');
+      St2.Close;
+      Cat.Close;
+    finally
+      Cat.Free;
+      St2.Free;
+    end;
+    CheckSt(Db.Open(D25), MV_OK, 'names: a folder with a pair opens');
+    CheckSt(Db.Write('Titles', '1', 'other'), MV_OK, 'names: both usable');
+    CheckSt(Db.Read('TITLES', '1', V), MV_OK, 'names: read the first');
+    CheckEq(V, 'kept', 'names: they stay two files');
+    CheckSt(Db.DeleteFile('Titles'), MV_OK, 'names: one can be deleted');
+    CheckSt(Db.CreateFile('Titles'), MV_BAD_NAME, 'names: but not made again');
+    CheckSt(Db.Read('TITLES', '1', V), MV_OK, 'names: the first is still there');
+    Db.Close;
+  finally
+    Db.Free;
+  end;
+end;
+
 procedure TestLua(const LDir, LuaDb: string);
 const
   Spins: array[0..3] of string = ('LT.PCALLSPIN', 'LT.XPCALLSPIN', 'LT.HANDLERSPIN', 'LT.COROSPIN');
@@ -2266,6 +2326,7 @@ begin
     TestTls(Tmp + '/tls', Tmp + '/db23');
     TestLimits(Tmp + '/db24');
     TestStopServe(Tmp + '/db15');
+    TestFileNames(Tmp + '/db25');
     TestLua(Tmp + '/lua', Tmp + '/luadb');
   finally
     RemoveTree(Tmp);

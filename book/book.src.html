@@ -347,7 +347,7 @@ end;</pre>
 <tr><td><code>SetFileSync(File, Mode)</code></td><td>whether this file's writes are flushed one by one: <code>MV_SYNC_ON</code>, <code>MV_SYNC_OFF</code>, or <code>MV_SYNC_DEFAULT</code> (as the database was opened)</td></tr>
 <tr><td><code>FileInfo(File, Info)</code></td><td>1 records · 2 bytes on disk · 3 live bytes · 4 sync mode · 5–6 the limits · 7 indexed fields · 8 their conversions</td></tr>
 </table>
-<p>Through a service with an admin token, <code>DeleteFile</code>, <code>SetLimits</code> and <code>SetFileSync</code> are for admin sessions only (chapter 10). File names are 1–64 characters: a letter, then letters, digits, <code>_</code>, <code>.</code> or <code>-</code>. Upper case is the custom (<code>CUSTOMERS</code>), and names are case-sensitive.</p>
+<p>Through a service with an admin token, <code>DeleteFile</code>, <code>SetLimits</code> and <code>SetFileSync</code> are for admin sessions only (chapter 10). File names are 1–64 characters: a letter, then letters, digits, <code>_</code>, <code>.</code> or <code>-</code>. Upper case is the custom (<code>CUSTOMERS</code>), and names are case-sensitive: <code>Customers</code> does not find <code>CUSTOMERS</code>. So that a database folder works on Linux and on Windows, <code>CreateFile</code> refuses with <code>MV_BAD_NAME</code> a name that differs only in case from an existing file's, and a name Windows reserves for a device (<code>CON</code>, <code>PRN</code>, <code>AUX</code>, <code>NUL</code>, <code>COM1</code>–<code>COM9</code>, <code>LPT1</code>–<code>LPT9</code>, also before a dot, as in <code>CON.OLD</code>).</p>
 
 <h2>Record ids</h2>
 <p>An id is 1 to 255 bytes of valid UTF-8, with no marks and no control characters. <code>Zoë</code>, <code>2026-12-11*7</code> and <code>東京</code> are all good ids.</p>
@@ -974,7 +974,7 @@ print(mvmini.extract(assert(db:read("CUSTOMERS", "1")), 2))</pre>
 <p>The same folder holds <code>mvserver.lua</code>, the environment of a server-side Lua command (chapter 13), and <code>mvmini_http.lua</code>, the HTTP/JSON gateway for nginx (chapter 11). <code>clients/lua/README.md</code> covers all three.</p>
 
 <h2>tiko</h2>
-<p><code>clients/tiko/mvmini</code> is a tiko module whose <code>Database</code> type has the calls of <code>TMvDatabase</code>, with the same names and status codes:</p>
+<p>tiko is a BASIC-like language, hosted at <code>tiko-lang.net</code>. <code>clients/tiko/mvmini</code> is a tiko module whose <code>Database</code> type has the calls of <code>TMvDatabase</code>, with the same names and status codes:</p>
 <pre class="code">#import "vendor/mvmini"
 dim as mvmini.Database db
 if( db.ConnectTo( "127.0.0.1:7171", environ( "MVMINI_TOKEN" ) ) &lt;&gt; mvmini.MV_OK ) then

@@ -9,7 +9,7 @@ MV Mini 0.2.0 is a multivalue database written in Free Pascal, with an embedded 
 * `mvmini-server`, the multi-user service, over TCP, TLS or a Unix socket, and `custom-server`, the same server with the example extensions built in.
 * The Pascal units in `mvmini/`: `MvMini` (the `TMvDatabase` client, the record functions and the conversions) and `MvEmbedded` (`TMvEmbeddedDb` for a folder opened in your program, `TMvService` for a server run from your program, `OpenWhere`), with `mvmini_client.lpk` for Lazarus.
 * Twelve example programs in `programs/`, among them `library`, `mvcsv`, `mvdict`, the load test `mvbank` and `bench`, and a Lazarus record browser in `lazarus/mvbrowser`.
-* Clients in `clients/`: Python (one file, standard library only), Lua (5.1 to 5.4 and LuaJIT) and tiko, each with the same calls, record functions and conversions. The Python and tiko clients come with the example programs in their language.
+* Clients in `clients/`: Python (one file, standard library only), Lua (5.1 to 5.4 and LuaJIT) and tiko (a BASIC-like language, tiko-lang.net), each with the same calls, record functions and conversions. The Python and tiko clients come with the example programs in their language.
 * `libmvmini.so`, the engine as a C library (`libmvmini/libmvmini.h`). Python's `mvmini.open_folder` uses it to open a folder in the Python program's own process.
 * systemd units in `service/`: `mvmini.service` for one server, `mvmini@.service` for one server per database folder.
 * Eight worked nginx configurations in `examples/nginx`, each with a script that runs and checks it: TLS for the binary protocol, several databases, the HTTP/JSON gateway, access control, a web page, limits, Unix sockets and systemd.
@@ -35,6 +35,7 @@ MV Mini 0.2.0 is a multivalue database written in Free Pascal, with an embedded 
 * An exception in an extension fails that command (`MV_EXTENSION_FAILED`), one in a before hook refuses the write (`MV_REFUSED`), and any other failure in a session ends that session only. The server goes on.
 * SIGTERM, SIGINT, SIGHUP and SIGQUIT stop the server cleanly.
 * `Today`, `TimeNow` and the audit trail use the local time zone, as the C library reads `TZ`.
+* File names are case-sensitive, but `CreateFile` refuses, with `MV_BAD_NAME`, a name that differs only in case from an existing file's, and the names Windows reserves for devices (`CON`, `NUL`, `COM1` and so on). A database folder can then be used on Linux and on Windows.
 * Every example program prints its usage for `-h` or `--help`, and exits with status 2 for an unknown option or a bad argument.
 * The tiko module is a client only. A tiko program connects to a server; it cannot open a folder itself.
 

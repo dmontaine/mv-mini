@@ -23,3 +23,4 @@ book/Using-MV-Mini.html
 mvmini.lock
 *-data/
 __pycache__/
+website/site/

@@ -1,6 +1,6 @@
 # MV Mini 0.2.0
 
-MV Mini is a small multivalue database written in Free Pascal. A program can open a database folder directly (embedded mode) or connect to `mvmini-server` (service mode); both modes have the same calls. Clients are included for Pascal, Python, Lua and tiko.
+MV Mini is a small multivalue database written in Free Pascal. A program can open a database folder directly (embedded mode) or connect to `mvmini-server` (service mode); both modes have the same calls. Clients are included for Pascal, Python, Lua and tiko, a BASIC-like language hosted at https://tiko-lang.net.
 
 ## Download
 
@@ -10,7 +10,7 @@ MV Mini is a small multivalue database written in Free Pascal. A program can ope
 
 * Linux x86-64 with glibc. No compiler is needed for the prebuilt programs.
 * OpenSSL 3 (`libssl3`) for TLS connections.
-* Optional: Python 3 for the Python client, Lua 5.4 with LuaSocket for the Lua client, a tiko toolchain for the tiko client, Free Pascal 3.2 to rebuild from source.
+* Optional: Python 3 for the Python client, Lua 5.4 with LuaSocket for the Lua client, a tiko toolchain (https://tiko-lang.net) for the tiko client, Free Pascal 3.2 to rebuild from source.
 
 ## Install
 

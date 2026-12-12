@@ -1,6 +1,6 @@
 # mvmini for tiko
 
-The tiko client of `mvmini-server`: the `mvmini` module, which speaks the wire protocol of the
+tiko is a BASIC-like language, hosted at [tiko-lang.net](https://tiko-lang.net). This is the tiko client of `mvmini-server`: the `mvmini` module, which speaks the wire protocol of the
 book's appendix A. Its `Database` type has the calls of the Pascal `TMvDatabase`, with the same
 names, arguments and status codes.
 

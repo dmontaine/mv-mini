@@ -144,7 +144,7 @@ Each client speaks the wire protocol to `mvmini-server` and has the same calls, 
 
 * Python: `clients/python/mvmini.py`, one file of standard-library Python 3.8+. It can also open a folder in its own process (`mvmini.open_folder`), through `bin/libmvmini.so`. See [clients/python/README.md](clients/python/README.md).
 * Lua: `clients/lua/mvmini.lua` for Lua 5.1–5.4 and LuaJIT, with the server side of Lua commands and an HTTP/JSON gateway for nginx. See [clients/lua/README.md](clients/lua/README.md).
-* tiko: the module `clients/tiko/mvmini`. See [clients/tiko/README.md](clients/tiko/README.md).
+* tiko, a BASIC-like language hosted at [tiko-lang.net](https://tiko-lang.net): the module `clients/tiko/mvmini`. See [clients/tiko/README.md](clients/tiko/README.md).
 * C: `libmvmini.so` embeds MV Mini in C programs and LuaJIT; its API is in `libmvmini/libmvmini.h`.
 
 ## Behind nginx

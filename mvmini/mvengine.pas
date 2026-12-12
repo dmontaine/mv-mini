@@ -14,6 +14,11 @@
       _journal.mvj      only while a transaction of several writes is being stored
       <FILE>.mvf        one per file
 
+  FILE NAMES are case-sensitive, but CreateFile refuses (MV_BAD_NAME) one that differs only in
+  case from a file there is, and one Windows keeps for a device: on Windows two such files would
+  be one, and a folder must work on either system.  A folder that has such files already
+  goes on working here.
+
   A CATALOG RECORD (id = the file's name) is itself a dynamic array:
       1  indexed field numbers                      (multivalued, 1 and 8 associated)
       2  dictionary: field names                    (multivalued, 2-6 associated)
@@ -390,6 +395,9 @@ function RegisterHook(const AFile: string; Before: TMvBeforeWrite; After: TMvAft
 function RemoveHook(const AFile: string): LongInt;
 { SelectAll's order: numeric ids by number, then the rest }
 function IdLess(const A, B: string): Boolean;
+{ True for a name Windows keeps for a device, in any case and whatever follows a '.': CON, PRN,
+  AUX, NUL, COM1-COM9, LPT1-LPT9 (CON.X too) }
+function IsDeviceName(const Nm: string): Boolean;
 
 implementation
 
@@ -744,6 +752,19 @@ end;
 function UpperA(const S: string): string; inline;
 begin
   Result := UpperCase(S);                       { a-z only: other bytes stay }
+end;
+
+function IsDeviceName(const Nm: string): Boolean;
+var
+  S: string;
+  I: LongInt;
+begin
+  S := UpperA(Nm);
+  I := Pos('.', S);
+  if I > 0 then S := Copy(S, 1, I - 1);
+  if (S = 'CON') or (S = 'PRN') or (S = 'AUX') or (S = 'NUL') then Exit(True);
+  Result := (Length(S) = 4) and (S[4] in ['1'..'9']) and
+            ((Copy(S, 1, 3) = 'COM') or (Copy(S, 1, 3) = 'LPT'));
 end;
 
 { the keys of the maps, copied, so the maps may change while they are walked }
@@ -1688,14 +1709,24 @@ end;
 
 function TEngine.CreateFile(const Nm: string): LongInt;
 var
-  Path, M: string;
+  Path, M, Up: string;
   Ms: TMvStore;
-  St: LongInt;
+  St, I: LongInt;
+  Keys: TStringArray;
 begin
   if not FIsOpen then Exit(Fail(MV_NOT_OPEN, 'database not open'));
   if not IsValidName(Nm) then
     Exit(Fail(MV_BAD_NAME, 'file names are 1-64 letters, digits, _ . - starting with a letter'));
   if FCatalog.Has(Nm) then Exit(Fail(MV_FILE_EXISTS, 'file ' + Nm + ' exists'));
+  { see FILE NAMES.  Not MV_FILE_EXISTS, which programs take to mean that Nm is there; and
+    before anything is removed below, which on Windows would be the other file's data }
+  if IsDeviceName(Nm) then
+    Exit(Fail(MV_BAD_NAME, Nm + ' cannot be a file name: Windows keeps it for a device'));
+  Keys := FCatalog.KeyList;
+  Up := UpperA(Nm);
+  for I := 0 to High(Keys) do
+    if (Length(Keys[I]) = Length(Nm)) and (UpperA(Keys[I]) = Up) then
+      Exit(Fail(MV_BAD_NAME, 'file ' + Keys[I] + ' exists: names that differ only in case are not allowed'));
   { a data file left behind by a DeleteFile that failed half way is removed first; then the
     new one is made (and its name flushed) before the catalog says it exists }
   Path := FDir + '/' + Nm + '.mvf';
