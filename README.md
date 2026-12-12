@@ -199,7 +199,7 @@ book/            Using the MV Mini System (the PDF, its HTML source, make-book.s
 bin/             what build.sh makes
 build.sh         builds everything with fpc; ./build.sh test also runs the tests
 install.sh       installs the server, programs, units and clients; uninstall.sh removes them
-make-release.sh  builds dist/mvmini-VERSION.zip
+make-release.sh  builds dist/mvmini-VERSION.zip; release/README.md is the download page's README
 CHANGES.md       release notes
 ```
 
