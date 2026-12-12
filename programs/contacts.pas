@@ -7,6 +7,7 @@
 program contacts;
 
 {$mode objfpc}{$H+}
+{$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF}
 
 uses SysUtils, MvMini, MvEmbedded, MvArgs;
 

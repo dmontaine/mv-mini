@@ -29,8 +29,12 @@ library libmvmini;
 {$mode objfpc}{$H+}
 
 uses
+{$IFDEF UNIX}
   cthreads,       { first: thread variables for threads the library did not make }
   cmem,           { the C library's malloc: one heap for every thread, the host's included }
+{$ENDIF}
+  { Windows (libmvmini.dll): FPC's DLL entry gives a thread the host made its thread variables
+    when it attaches, and FPC's own heap serves every thread }
   SysUtils, ctypes, MvMini, MvEngine, MvProto, MvEmbedded;
 
 const
@@ -56,8 +60,14 @@ type
     Lengths: pcsize_t;
   end;
 
+{$IFDEF UNIX}
 function c_malloc(Size: csize_t): Pointer; cdecl; external 'c' name 'malloc';
 procedure c_free(P: Pointer); cdecl; external 'c' name 'free';
+{$ELSE}
+{ what mv_free gives back is only ever this DLL's: one C heap, msvcrt's }
+function c_malloc(Size: csize_t): Pointer; cdecl; external 'msvcrt' name 'malloc';
+procedure c_free(P: Pointer); cdecl; external 'msvcrt' name 'free';
+{$ENDIF}
 
 var
   StatusTexts: array[0..28] of string;      { filled at load, read only after }

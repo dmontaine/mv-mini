@@ -30,10 +30,11 @@
 program mvbank;
 
 {$mode objfpc}{$H+}
+{$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF}
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, Unix, Linux, MvMini, MvEmbedded, MvArgs, Accounts;
+  Classes, SysUtils, {$IFDEF UNIX}Unix, Linux, {$ENDIF}MvMini, MvEmbedded, MvArgs, Accounts;
 
 const
   START_BALANCE = 100000;                 { $1,000.00 each }
@@ -72,6 +73,20 @@ type
 var
   Service: TMvService = nil;              { the built-in service (--folder) }
 
+{$IFDEF WINDOWS}
+function QueryPerformanceCounter(var C: Int64): LongBool; stdcall; external 'kernel32';
+function QueryPerformanceFrequency(var F: Int64): LongBool; stdcall; external 'kernel32';
+
+function Now_: Double;                    { monotonic seconds }
+var
+  C, F: Int64;
+begin
+  C := 0; F := 1;
+  QueryPerformanceCounter(C);
+  QueryPerformanceFrequency(F);
+  Result := C / F;
+end;
+{$ELSE}
 function Now_: Double;                    { monotonic seconds }
 var
   Ts: TTimeSpec;
@@ -79,16 +94,27 @@ begin
   clock_gettime(CLOCK_MONOTONIC, @Ts);
   Result := Ts.tv_sec + Ts.tv_nsec / 1e9;
 end;
+{$ENDIF}
+
+{$IFDEF WINDOWS}
+function BCryptGenRandom(Alg: Pointer; Buf: PByte; N: LongWord; Flags: LongWord): LongInt; stdcall; external 'bcrypt';
+{$ENDIF}
 
 function RandomBytes(N: LongInt): string;
 var
   F: THandle;
 begin
   SetLength(Result, N);
+{$IFDEF WINDOWS}
+  F := 0;
+  if BCryptGenRandom(nil, PByte(Result), N, 2 { BCRYPT_USE_SYSTEM_PREFERRED_RNG }) <> 0 then
+    raise Exception.Create('cannot read the system''s random numbers');
+{$ELSE}
   F := FileOpen('/dev/urandom', fmOpenRead);
   if (F = THandle(-1)) or (FileRead(F, Result[1], N) <> N) then
     raise Exception.Create('cannot read /dev/urandom');
   FileClose(F);
+{$ENDIF}
 end;
 
 function Hex(const S: string): string;

@@ -13,7 +13,7 @@
 -- A conversion that cannot be done returns nil, a message and MV_BAD_CONVERSION (19).
 
 local M = {}
-M.VERSION = "0.2.0"
+M.VERSION = "0.2.1"
 
 M.FM, M.VM, M.SVM, M.TM, M.IM = "\29", "\30", "\31", "\26", "\28"
 local FM, VM, SVM = M.FM, M.VM, M.SVM

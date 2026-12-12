@@ -4,7 +4,9 @@
  *
  *     cc -O2 -Ilibmvmini libmvmini/test_libmvmini.c -Lbin -lmvmini -Wl,-rpath,'$ORIGIN' -lpthread \
  *        -o bin/test_libmvmini
- *     bin/test_libmvmini [FOLDER]           default: a new folder under $TMPDIR or /tmp
+ *     bin/test_libmvmini [FOLDER]           default: a new folder under $TMPDIR or /tmp (%TEMP% on Windows)
+ *   Windows (MSYS2's UCRT64 gcc; .\build.ps1 test does this when it finds it):
+ *     gcc -O2 -Ilibmvmini libmvmini/test_libmvmini.c bin/libmvmini.dll -static -o bin/test_libmvmini.exe
  */
 #include <pthread.h>
 #include <signal.h>
@@ -55,11 +57,24 @@ int main(int argc, char **argv)
     char folder[512];
     if (argc > 1) snprintf(folder, sizeof folder, "%s", argv[1]);
     else {
+#ifdef _WIN32
+        const char *t = getenv("TEMP");
+        snprintf(folder, sizeof folder, "%s/test_libmvmini.%d", t && *t ? t : ".", (int)getpid());
+#else
         const char *t = getenv("TMPDIR");
         snprintf(folder, sizeof folder, "%s/test_libmvmini.%d", t && *t ? t : "/tmp", (int)getpid());
+#endif
     }
 
     /* the library is loaded and started by now: it must have left SIGPIPE and SIGINT alone */
+#ifdef _WIN32
+    /* Windows has no SIGPIPE and no sigaction: signal() gives the handler there was */
+    void (*h)(int);
+    h = signal(SIGINT, SIG_DFL);
+    CHECK(h == SIG_DFL, "SIGINT left as the host had it");
+    h = signal(SIGSEGV, SIG_DFL);
+    CHECK(h == SIG_DFL, "SIGSEGV left as the host had it");
+#else
     struct sigaction sa;
     sigaction(SIGPIPE, NULL, &sa);
     CHECK(sa.sa_handler == SIG_DFL, "SIGPIPE left as the host had it");
@@ -67,6 +82,7 @@ int main(int argc, char **argv)
     CHECK(sa.sa_handler == SIG_DFL, "SIGINT left as the host had it");
     sigaction(SIGSEGV, NULL, &sa);
     CHECK(sa.sa_handler == SIG_DFL, "SIGSEGV left as the host had it");
+#endif
 
     CHECK(strcmp(mv_version(), "") != 0, "mv_version");
     CHECK(mv_protocol() >= 2, "mv_protocol");
@@ -144,7 +160,12 @@ int main(int argc, char **argv)
 
     if (argc <= 1) {
         char cmd[600];
+#ifdef _WIN32
+        for (char *c = folder; *c; c++) if (*c == '/') *c = '\\';   /* cmd takes / for a switch */
+        snprintf(cmd, sizeof cmd, "rmdir /s /q \"%s\"", folder);
+#else
         snprintf(cmd, sizeof cmd, "rm -rf '%s'", folder);
+#endif
         if (system(cmd) != 0) fprintf(stderr, "could not remove %s\n", folder);
     }
     printf("test_libmvmini: %d checks, %d failed\n", checks, failures);

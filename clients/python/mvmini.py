@@ -57,7 +57,7 @@ __all__ = [
     "PROTOCOL", "MIN_PROTOCOL", "CLIENT_VERSION",
 ]
 
-CLIENT_VERSION = "0.2.0"        # the MV Mini release this client follows
+CLIENT_VERSION = "0.2.1"        # the MV Mini release this client follows
 PROTOCOL = 2                    # the wire protocol it speaks
 MIN_PROTOCOL = 1                # the oldest server protocol it works with
 MAX_FRAME = 300 * 1024 * 1024   # the largest frame either side sends
@@ -881,6 +881,12 @@ def is_folder_where(where):
     whose name holds a ':' is written with a '/' (./a:b)."""
     if where.lower().startswith("unix:"):
         return False
+    if _WINDOWS:                                # a \ or a drive (C:\data, C:data) is a folder too
+        if "\\" in where:
+            return True
+        if len(where) >= 2 and where[0].isalpha() and where[0].isascii() and where[1] == ":" and \
+                (len(where) == 2 or not where[2].isdigit()):
+            return True
     return ":" not in where or "/" in where
 
 
@@ -914,12 +920,18 @@ _Reply = None                               # struct mv_reply, made then too
 _lib = None
 _lib_path = None
 _lib_lock = threading.Lock()
+_WINDOWS = os.name == "nt"
+_LIB_NAME = "libmvmini.dll" if _WINDOWS else "libmvmini.so"
+_NO_UNIX = "unix: sockets are not available on Windows: connect over TCP (127.0.0.1:PORT) with a token"
 _open_local = weakref.WeakSet()             # Databases open on a folder: closed at exit
 
 
 def _lib_candidates():
     """Where open_folder looks for libmvmini.so, in order (the system's folders come after)."""
     here = os.path.dirname(os.path.abspath(__file__))
+    if _WINDOWS:                                # libmvmini.dll: beside it, or the source tree's bin
+        return [os.path.join(here, _LIB_NAME),
+                os.path.normpath(os.path.join(here, "..", "..", "bin", _LIB_NAME))]
     return [os.path.join(here, "libmvmini.so"),                                        # installed beside it
             os.path.normpath(os.path.join(here, "..", "..", "bin", "libmvmini.so")),    # the source tree
             os.path.join(os.path.expanduser("~"), ".local", "lib", "libmvmini.so"),
@@ -934,7 +946,7 @@ def library_path():
         return _lib_path
     env = os.environ.get("MVMINI_LIB")
     if env:
-        c = os.path.join(env, "libmvmini.so") if os.path.isdir(env) else env
+        c = os.path.join(env, _LIB_NAME) if os.path.isdir(env) else env
         return c if os.path.isfile(c) else None
     for c in _lib_candidates():
         if os.path.isfile(c):
@@ -962,10 +974,12 @@ def _library():
         path = library_path()
         if path is None:
             env = os.environ.get("MVMINI_LIB")
-            raise MvError(MV_NOT_OPEN, "open_folder needs libmvmini.so (the MV Mini engine as a library) and "
+            raise MvError(MV_NOT_OPEN, "open_folder needs " + _LIB_NAME + " (the MV Mini engine as a library) and "
                           + ("$MVMINI_LIB names none: %s" % env if env else
                              "found none in %s or the system's library folders" % ", ".join(_lib_candidates()))
-                          + ".  Build it with ./build.sh (bin/libmvmini.so), or connect to mvmini-server instead")
+                          + (".  Build it with .\\build.ps1 (bin\\libmvmini.dll)" if _WINDOWS else
+                             ".  Build it with ./build.sh (bin/libmvmini.so)")
+                          + ", or connect to mvmini-server instead")
         try:
             lib = ctypes.CDLL(path)
         except OSError as e:
@@ -1154,6 +1168,8 @@ class Database:
             raise MvError(MV_ALREADY_OPEN, "")
         self._args = (host, port, token, timeout)
         try:
+            if host.lower().startswith("unix:") and _WINDOWS:
+                raise MvError(MV_NETWORK, _NO_UNIX)
             if host.lower().startswith("unix:"):
                 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 s.settimeout(timeout)

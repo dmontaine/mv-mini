@@ -12,8 +12,9 @@
 program bench;
 
 {$mode objfpc}{$H+}
+{$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF}
 
-uses SysUtils, BaseUnix, Linux, MvMini, MvEmbedded, MvArgs;
+uses SysUtils, {$IFDEF UNIX}BaseUnix, Linux, {$ENDIF}MvMini, MvEmbedded, MvArgs;
 
 const
   USAGE = 'bench [N] [WHERE]';
@@ -22,6 +23,20 @@ var
   Db: TMvDatabase;
   Failures: LongInt = 0;
 
+{$IFDEF WINDOWS}
+function QueryPerformanceCounter(var C: Int64): LongBool; stdcall; external 'kernel32';
+function QueryPerformanceFrequency(var F: Int64): LongBool; stdcall; external 'kernel32';
+
+function Now_: Double;                    { monotonic seconds }
+var
+  C, F: Int64;
+begin
+  C := 0; F := 1;
+  QueryPerformanceCounter(C);
+  QueryPerformanceFrequency(F);
+  Result := C / F;
+end;
+{$ELSE}
 function Now_: Double;                    { monotonic seconds }
 var
   Ts: TTimeSpec;
@@ -29,6 +44,7 @@ begin
   clock_gettime(CLOCK_MONOTONIC, @Ts);
   Result := Ts.tv_sec + Ts.tv_nsec / 1e9;
 end;
+{$ENDIF}
 
 procedure Report(const What: string; N: LongInt; Secs: Double);
 var

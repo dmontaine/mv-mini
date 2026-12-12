@@ -7,8 +7,9 @@
 program test_mvmini;
 
 {$mode objfpc}{$H+}
+{$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF}
 
-uses SysUtils, BaseUnix, Unix, Sockets, MvMini;
+uses SysUtils, {$IFDEF UNIX}BaseUnix, Unix, {$ELSE}Classes, Process, {$ENDIF}Sockets, MvMini;
 
 const
   TOKEN = 'pascal-test-token-0123456789';
@@ -17,6 +18,9 @@ var
   Passed, Failed: LongInt;
   Tmp, Server: string;
   Pids: array of string;
+{$IFDEF WINDOWS}
+  Procs: array of TProcess;                      { the servers Start began, stopped by StopAll }
+{$ENDIF}
 
 procedure Check(Ok: Boolean; const What: string);
 begin
@@ -38,10 +42,40 @@ begin
   Check(Got = Want, What + ': got ' + IntToStr(Got) + ', want ' + IntToStr(Want));
 end;
 
+{$IFDEF UNIX}
 function Sh(const Cmd: string): Boolean;
 begin
   Result := fpSystem(Cmd) = 0;
 end;
+{$ELSE}
+{ Windows: a program and its arguments, run to its end; True when it exits 0 }
+function Run(const Exe: string; const Args: array of string): Boolean;
+var
+  P: TProcess;
+  A: string;
+begin
+  P := TProcess.Create(nil);
+  try
+    P.Executable := Exe;
+    for A in Args do P.Parameters.Add(A);
+    P.Options := [poWaitOnExit, poNoConsole];
+    try
+      P.Execute;
+      Result := P.ExitStatus = 0;
+    except
+      Result := False;                           { no such program }
+    end;
+  finally
+    P.Free;
+  end;
+end;
+
+{ a program on the PATH, or '' }
+function OnPath(const Exe: string): string;
+begin
+  Result := ExeSearch(Exe, GetEnvironmentVariable('PATH'));
+end;
+{$ENDIF}
 
 function FreePort: LongInt;
 var
@@ -60,6 +94,13 @@ begin
   CloseSocket(S);
 end;
 
+const
+{$IFDEF WINDOWS}
+  EXE = '.exe';
+{$ELSE}
+  EXE = '';
+{$ENDIF}
+
 function FindServer: string;
 var
   Here: string;
@@ -71,8 +112,8 @@ begin
   if Result <> '' then Exit;
   Here := ExtractFilePath(ExpandFileName(ParamStr(0)));
   for I := 0 to High(Up) do
-    if FileExists(Here + Up[I] + 'mvmini-server') then Exit(ExpandFileName(Here + Up[I] + 'mvmini-server'));
-  Result := 'mvmini-server';
+    if FileExists(Here + Up[I] + 'mvmini-server' + EXE) then Exit(ExpandFileName(Here + Up[I] + 'mvmini-server' + EXE));
+  Result := 'mvmini-server' + EXE;
 end;
 
 function PortOpen(Port: LongInt): Boolean;
@@ -96,13 +137,19 @@ var
   F: TextFile;
   I: LongInt;
   Db: TMvDatabase;
+{$IFDEF WINDOWS}
+  P: TProcess;
+  A: string;
+{$ENDIF}
 begin
   Tok := Tmp + '/' + Name + '.token';
   AssignFile(F, Tok);
   Rewrite(F);
   Write(F, TOKEN);
   CloseFile(F);
+{$IFDEF UNIX}
   fpChmod(Tok, &600);
+{$ENDIF}                                         { Windows: Tmp is in the user's own temp folder }
   if UnixSock then
   begin
     Result := 'unix:' + Tmp + '/' + Name + '.sock';
@@ -115,9 +162,20 @@ begin
     Args := '--port ' + IntToStr(I) + ' --token-file ' + Tok;
   end;
   PidF := Tmp + '/' + Name + '.pid';
+{$IFDEF WINDOWS}
+  P := TProcess.Create(nil);
+  P.Executable := Server;
+  P.Parameters.Add(Tmp + '/' + Name);
+  for A in (Args + ' ' + Extra).Split([' '], TStringSplitOptions.ExcludeEmpty) do P.Parameters.Add(A);
+  P.Options := [poNoConsole, poUsePipes, poStderrToOutPut];  { it says little: the pipe never fills }
+  P.Execute;
+  SetLength(Procs, Length(Procs) + 1);
+  Procs[High(Procs)] := P;
+{$ELSE}
   Sh(Format('%s %s/%s %s %s > %s/%s.log 2>&1 & echo $! > %s', [Server, Tmp, Name, Args, Extra, Tmp, Name, PidF]));
   SetLength(Pids, Length(Pids) + 1);
   Pids[High(Pids)] := PidF;
+{$ENDIF}
   { wait until it answers (a wrong token is an answer too) }
   Db := TMvDatabase.Create;
   for I := 1 to 100 do
@@ -136,6 +194,38 @@ begin
   Db.Free;
 end;
 
+{$IFDEF WINDOWS}
+procedure RemoveTree(const Dir: string);
+var
+  R: TSearchRec;
+begin
+  if FindFirst(Dir + '\*', faAnyFile, R) = 0 then
+  begin
+    repeat
+      if (R.Name = '.') or (R.Name = '..') then Continue;
+      if (R.Attr and faDirectory) <> 0 then RemoveTree(Dir + '\' + R.Name)
+      else DeleteFile(Dir + '\' + R.Name);
+    until FindNext(R) <> 0;
+    FindClose(R);
+  end;
+  RemoveDir(Dir);
+end;
+
+procedure StopAll;
+var
+  I: LongInt;
+begin
+  for I := 0 to High(Procs) do
+  begin
+    Procs[I].Terminate(0);
+    Procs[I].WaitOnExit;
+    Procs[I].Free;
+  end;
+  Procs := nil;
+  Sleep(300);
+  RemoveTree(Tmp);
+end;
+{$ELSE}
 procedure StopAll;
 var
   I: LongInt;
@@ -144,6 +234,7 @@ begin
   Sleep(300);
   Sh('rm -rf "' + Tmp + '"');
 end;
+{$ENDIF}
 
 function KeepCity1(const Id, Rec: string; Ctx: Pointer): Boolean;
 begin
@@ -205,7 +296,7 @@ begin
   Db := TMvDatabase.Create;
   Db2 := TMvDatabase.Create;
   EqN(Db.ConnectTo(Where, TOKEN), MV_OK, 'ConnectTo ' + Db.LastError);
-  Eq(Db.ServerVersion, '0.2.0', 'ServerVersion');
+  Eq(Db.ServerVersion, '0.2.1', 'ServerVersion');
   EqN(Db.CreateFile('C'), MV_OK, 'CreateFile');
   EqN(Db.CreateFile('C'), MV_FILE_EXISTS, 'CreateFile twice');
   EqN(Db.Write('C', '1', 'Ann Lee' + FM + 'Paris' + VM + 'Lyon'), MV_OK, 'Write');
@@ -370,6 +461,14 @@ begin
   Db2.Free;
 
   { ---------------------------------------------------------------- a Unix socket }
+{$IFDEF WINDOWS}
+  { none on Windows: refused, and says so }
+  Uw := 'unix:' + Tmp + '/udb.sock';
+  Ud := TMvDatabase.Create;
+  EqN(Ud.ConnectTo(Uw), MV_NETWORK, 'a Unix socket is refused on Windows');
+  Check(Pos('not available on Windows', Ud.LastError) > 0, 'and says why: ' + Ud.LastError);
+  Ud.Free;
+{$ELSE}
   Uw := Start('udb', '', True);
   Ud := TMvDatabase.Create;
   EqN(Ud.ConnectTo(Uw), MV_OK, 'a Unix socket, no token: ' + Ud.LastError);
@@ -378,8 +477,19 @@ begin
   Ud.Read('U', '1', R);
   Eq(R, 'u', 'Unix socket: write and read');
   Ud.Free;
+{$ENDIF}
 
   { ---------------------------------------------------------------- TLS }
+{$IFDEF WINDOWS}
+  { openssl.exe to make the certificate, and OpenSSL's DLLs beside the server to serve it }
+  if (OnPath('openssl.exe') <> '') and FileExists(ExtractFilePath(Server) + 'libssl-3-x64.dll') then
+  begin
+    Crt := Tmp + '/srv.crt';
+    Key := Tmp + '/srv.key';
+    Run(OnPath('openssl.exe'), ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
+        '-keyout', Key, '-out', Crt, '-days', '2', '-subj', '/CN=pascal-test',
+        '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost']);
+{$ELSE}
   if Sh('command -v openssl >/dev/null 2>&1') then
   begin
     Crt := Tmp + '/srv.crt';
@@ -387,6 +497,7 @@ begin
     Sh(Format('openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout %s -out %s ' +
               '-days 2 -subj /CN=pascal-test -addext subjectAltName=IP:127.0.0.1,DNS:localhost >/dev/null 2>&1 ' +
               '&& chmod 600 %s', [Key, Crt, Key]));
+{$ENDIF}
     Tw := Start('tdb', '--tls-cert ' + Crt + ' --tls-key ' + Key);
     Td := TMvDatabase.Create;
     EqN(Td.ConnectTo('tls:' + Tw, TOKEN, Crt), MV_OK, 'TLS: ' + Td.LastError);
@@ -414,12 +525,12 @@ begin
     Td.Free;
   end
   else
-    WriteLn('(TLS tests skipped: no openssl)');
+    WriteLn('(TLS tests skipped: no openssl' {$IFDEF WINDOWS} + '.exe, or no OpenSSL DLLs beside the server' {$ENDIF} + ')');
 end;
 
 begin
   Server := FindServer;
-  Tmp := GetTempDir(False) + 'mvmini-pascal-test-' + IntToStr(fpGetPid);
+  Tmp := GetTempDir(False) + 'mvmini-pascal-test-' + IntToStr({$IFDEF UNIX}fpGetPid{$ELSE}GetProcessID{$ENDIF});
   ForceDirectories(Tmp);
   try
     Tests;

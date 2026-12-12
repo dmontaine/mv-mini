@@ -28,7 +28,7 @@ local R = require "mvrec"
 
 local M = {}
 for k, v in pairs(R) do M[k] = v end
-M.CLIENT_VERSION = "0.2.0"     -- the MV Mini release it follows
+M.CLIENT_VERSION = "0.2.1"     -- the MV Mini release it follows
 M.PROTOCOL = 2                 -- the wire protocol it speaks
 M.MIN_PROTOCOL = 1             -- the oldest server protocol it works with
 M.MAX_FRAME = 300 * 1024 * 1024

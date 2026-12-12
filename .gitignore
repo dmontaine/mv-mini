@@ -2,6 +2,8 @@
 # (clients/tiko/bin, clients/tiko/out); dist/ by ./make-release.sh -- rebuild rather than store
 bin/
 dist/
+# downloads and build trees of build-dlls.ps1 (the DLLs themselves go to bin/)
+build-dlls/
 out/
 *.o
 *.ppu

@@ -44,7 +44,20 @@ function TlsServerAvailable: string;
 
 implementation
 
-uses SysUtils, BaseUnix, DynLibs;
+uses SysUtils, {$IFDEF UNIX}BaseUnix{$ELSE}MvOs{$ENDIF}, DynLibs;
+
+{$IFDEF UNIX}
+{ a socket's errno: Linux keeps it with every other error }
+function SockErrno: LongInt; inline;
+begin
+  Result := fpgeterrno;
+end;
+
+procedure ClearSockErrno; inline;
+begin
+  fpseterrno(0);
+end;
+{$ENDIF}
 
 type
   TFnP = function: Pointer; cdecl;
@@ -109,6 +122,16 @@ function LoadLibraries: Boolean;
 begin
   if Loaded then Exit(LoadProblem = '');
   Loaded := True;
+{$IFDEF WINDOWS}
+  { OpenSSL 3's DLLs from the program's own folder, by full path: never the search path }
+  hCrypto := TLibHandle(LoadOwnDll('libcrypto-3-x64.dll'));
+  hSsl := TLibHandle(LoadOwnDll('libssl-3-x64.dll'));
+  if (hSsl = NilHandle) or (hCrypto = NilHandle) then
+  begin
+    LoadProblem := 'TLS needs OpenSSL 3: libssl-3-x64.dll and libcrypto-3-x64.dll in ' + OwnFolder;
+    Exit(False);
+  end;
+{$ELSE}
   hCrypto := LoadLibrary('libcrypto.so.3');
   hSsl := LoadLibrary('libssl.so.3');
   if (hSsl = NilHandle) or (hCrypto = NilHandle) then
@@ -116,6 +139,7 @@ begin
     LoadProblem := 'libssl.so.3 not found';
     Exit(False);
   end;
+{$ENDIF}
   Pointer(OPENSSL_init_ssl) := Sym(hSsl, 'OPENSSL_init_ssl');
   Pointer(TLS_server_method) := Sym(hSsl, 'TLS_server_method');
   Pointer(SSL_CTX_new) := Sym(hSsl, 'SSL_CTX_new');
@@ -357,11 +381,11 @@ begin
   Started := True;
   repeat
     ERR_clear_error();
-    fpseterrno(0);
+    ClearSockErrno;
     R := SSL_accept(FSsl);
     if R = 1 then Exit('');
     Er := SSL_get_error(FSsl, R);
-    Err := fpgeterrno;
+    Err := SockErrno;
   until not ((Er = SSL_ERROR_SYSCALL) and (Err = ESysEINTR));
   T := ErrText(Code);
   { the socket blocks, so wanting more means its receive timeout ran out (EAGAIN) }
@@ -395,7 +419,7 @@ begin
     if Result > 0 then Exit;
     Er := SSL_get_error(FSsl, Result);
     if Er = SSL_ERROR_ZERO_RETURN then Exit(0);
-    if (Er = SSL_ERROR_SYSCALL) and (fpgeterrno = ESysEINTR) then Continue;
+    if (Er = SSL_ERROR_SYSCALL) and (SockErrno = ESysEINTR) then Continue;
     { WANT_READ on a blocking socket: its receive timeout ran out }
     if Result = 0 then Result := -1;
     Exit;

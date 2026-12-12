@@ -126,7 +126,7 @@ typedef struct mv_reply {
     const size_t *lengths;          /* their lengths in bytes (the NUL not counted) */
 } mv_reply;
 
-/* The MV Mini release ("0.2.0") and the wire protocol whose commands mv_exec runs (2).
+/* The MV Mini release ("0.2.1") and the wire protocol whose commands mv_exec runs (2).
  * Constant strings: not freed. */
 const char *mv_version(void);
 int mv_protocol(void);

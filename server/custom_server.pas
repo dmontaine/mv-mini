@@ -8,6 +8,7 @@
 program custom_server;
 
 {$mode objfpc}{$H+}
+{$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF}
 
 uses
   {$IFDEF UNIX}cthreads, cmem,{$ENDIF}      { cmem: see mvmini_server.pas }

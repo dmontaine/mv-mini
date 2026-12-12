@@ -116,7 +116,7 @@ type
   public
     Folder: string;
     Names: TStringArray;
-    Files: array of THandle;                    { opened for reading }
+    Files: array of LongInt;                    { opened for reading }
     Lengths: array of Int64;
     destructor Destroy; override;
   end;
@@ -401,6 +401,7 @@ function IsDeviceName(const Nm: string): Boolean;
 
 implementation
 
+{$IFDEF UNIX}
 uses BaseUnix, Unix;
 
 { glibc's pthreads (in libc since 2.34), for GROUP COMMIT's condition variable }
@@ -412,6 +413,9 @@ function pthread_cond_init(C: Pointer; Attr: Pointer): cint; cdecl; external 'c'
 function pthread_cond_destroy(C: Pointer): cint; cdecl; external 'c';
 function pthread_cond_wait(C: Pointer; M: Pointer): cint; cdecl; external 'c';
 function pthread_cond_broadcast(C: Pointer): cint; cdecl; external 'c';
+{$ELSE}
+uses MvOs;                                     { the same calls, on Win32 }
+{$ENDIF}
 
 const
   CAT_INDEXES  = 1;
@@ -479,6 +483,50 @@ function IStr(N: Int64): string; inline;
 begin
   Result := IntToStr(N);
 end;
+
+{$IFDEF WINDOWS}
+{ WINDOWS FILE NAMES.  NTFS does not tell BOOKS.mvf from Books.mvf, and CON, NUL, AUX, PRN,
+  COM1-COM9 and LPT1-LPT9 (with or without something after a dot) are devices, not files.  So on
+  Windows such an MV file name is refused when it is made, and a folder (from Linux) whose catalog
+  holds one is refused when it is opened.  Linux takes them all, as before. }
+{ the catalog's file names (its keys that do not start with _) }
+function CatalogFileNames(Cat: TMvStore): TStringArray;
+var
+  Keys: TStringArray;
+  I, N: LongInt;
+begin
+  Keys := Cat.KeyList;
+  Result := nil;
+  SetLength(Result, Length(Keys));
+  N := 0;
+  for I := 0 to High(Keys) do
+    if Copy(Keys[I], 1, 1) <> '_' then
+    begin
+      Result[N] := Keys[I];
+      Inc(N);
+    end;
+  SetLength(Result, N);
+end;
+
+{ '' when the folder's file names suit Windows; else what is wrong, naming them }
+function WindowsNameProblems(Cat: TMvStore): string;
+var
+  Names: TStringArray;
+  I, J: LongInt;
+begin
+  Result := '';
+  Names := CatalogFileNames(Cat);
+  for I := 0 to High(Names) do
+  begin
+    if IsDeviceName(Names[I]) then
+      Result := Result + '; ' + Names[I] + ' is a Windows device name';
+    for J := I + 1 to High(Names) do
+      if UpperCase(Names[I]) = UpperCase(Names[J]) then
+        Result := Result + '; ' + Names[I] + ' and ' + Names[J] + ' differ only in case';
+  end;
+  if Result <> '' then Result := Copy(Result, 3, MaxInt);
+end;
+{$ENDIF}
 
 { seconds, from the wall clock (only differences are used) }
 function NowTimer: Double;
@@ -1342,6 +1390,15 @@ begin
     Exit(Fail(MV_VERSION, Dir + ' was written by a newer MV Mini (format ' + IStr(ValInt_(Fmt)) +
                           '); this one reads format ' + IStr(DATA_FORMAT) + ' and older'));
   end;
+{$IFDEF WINDOWS}
+  { names NTFS cannot keep apart: refused before anything in the folder is written }
+  M := WindowsNameProblems(FCatalog);
+  if M <> '' then
+  begin
+    Close;
+    Exit(Fail(MV_BAD_NAME, Dir + ' cannot be opened on Windows: ' + M + ' (on Linux, give them other names first: see the book, "MV Mini on Windows")'));
+  end;
+{$ENDIF}
   if ValInt_(Fmt) <> DATA_FORMAT then
   begin
     { a new folder, or one from 0.2.0 (format 1, unmarked): mark it }

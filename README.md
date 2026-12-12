@@ -1,6 +1,6 @@
 # MV Mini
 
-A very small multivalue database, written in Free Pascal. It is a data provider: it has no command shell, no query language and no embedded language. Your program does the programming, through one class, `TMvDatabase`.
+A very small multivalue database, written in Free Pascal, for Linux and Windows. It is a data provider: it has no command shell, no query language and no embedded language. Your program does the programming, through one class, `TMvDatabase`.
 
 | Mode | Like | How | For |
 |---|---|---|---|
@@ -21,6 +21,24 @@ mvmini-hello ./other-data       # the same program, embedded: it opens the folde
 ```
 
 `./install.sh --help` lists its options: `--prefix` (programs, default `~/.local/bin`), `--pascal-dir`, `--python-dir`, `--lua-dir`, `--tiko`, `--build`, and `--no-…` to leave a part out. It needs no root and records what it installs in `~/.local/share/mvmini/install-manifest`; `./uninstall.sh` (`--dry-run` to see first) removes exactly that. Data folders are never touched. A release zip (`./make-release.sh` builds one) has the programs prebuilt for linux x86-64, so installing it needs no compiler.
+
+### On Windows
+
+MV Mini runs on 64-bit Windows 10 (version 1903 or later) and Windows 11. The release `win-mvmini-VERSION.zip` is unpacked and run from its folder; nothing is installed. In PowerShell:
+
+```powershell
+Expand-Archive win-mvmini-0.2.1.zip .
+cd win-mvmini-0.2.1
+.\bin\hello.exe .\hello-data                    # embedded: it opens the folder itself
+.\bin\mvmini-server.exe .\data                  # the server, in a window of its own
+```
+
+```powershell
+$env:MVMINI_TOKEN = Get-Content .\data\server.token      # in another window, in the same folder
+.\bin\hello.exe 127.0.0.1:7171
+```
+
+A data folder works on both systems unchanged. Unix sockets, systemd and the nginx examples are for Linux. Chapter 17 of the book covers Windows in full, and [WINDOWS.md](WINDOWS.md) covers building there.
 
 ## A first program
 
@@ -145,7 +163,7 @@ Each client speaks the wire protocol to `mvmini-server` and has the same calls, 
 * Python: `clients/python/mvmini.py`, one file of standard-library Python 3.8+. It can also open a folder in its own process (`mvmini.open_folder`), through `bin/libmvmini.so`. See [clients/python/README.md](clients/python/README.md).
 * Lua: `clients/lua/mvmini.lua` for Lua 5.1–5.4 and LuaJIT, with the server side of Lua commands and an HTTP/JSON gateway for nginx. See [clients/lua/README.md](clients/lua/README.md).
 * tiko, a BASIC-like language hosted at [tiko-lang.net](https://tiko-lang.net): the module `clients/tiko/mvmini`. See [clients/tiko/README.md](clients/tiko/README.md).
-* C: `libmvmini.so` embeds MV Mini in C programs and LuaJIT; its API is in `libmvmini/libmvmini.h`.
+* C: `libmvmini.so` (`libmvmini.dll` on Windows) embeds MV Mini in C programs and LuaJIT; its API is in `libmvmini/libmvmini.h`.
 
 ## Behind nginx
 
@@ -161,13 +179,15 @@ A database is a folder: `mvmini.lock` (held by the one program that owns the fol
 
 Each `.mvf` is an append-only log of CRC-checked entries. A write is one append and a flush (`--no-sync` or `Open(Folder, False)` trades the flush for speed). After a crash a torn entry at the end is cut off; damage with good entries after it gives `MV_CORRUPT` and leaves the file alone. Old copies are reclaimed by `Compact`, or automatically once more than half of a file over 1 MB is dead. `Backup` copies a consistent folder while writes go on.
 
-Chapter 16 of the book covers storage and operations, chapter 17 lists the limits, and appendix B gives the file formats.
+Chapter 16 of the book covers storage and operations, chapter 18 lists the limits, and appendix B gives the file formats.
 
 ## Tests
 
 ```bash
 ./build.sh test                 # bin/selftest, bin/test_mvmini, and bin/test_libmvmini with a C compiler
 ```
+
+On Windows, `.\build.ps1 test`.
 
 * `bin/selftest` tests the units in its own process, including a service run in-process on ports 7701-7708.
 * `bin/test_mvmini` starts `bin/mvmini-server` over TCP, a Unix socket and TLS, and tests the client against it.
@@ -180,7 +200,8 @@ The TLS tests need `openssl`, and the Lua ones Lua 5.4; each set is skipped with
 ```
 mvmini/          the units (mvmini/README.md): MvMini (the API, client, record functions),
                  MvEmbedded (embedded mode, TMvService, OpenWhere), MvEngine, MvStore, MvProto,
-                 MvServe, MvExt, MvLua, MvTls, MvTlsServer; mvmini_client.lpk for Lazarus
+                 MvServe, MvExt, MvLua, MvTls, MvTlsServer, MvOs (Windows' file calls);
+                 mvmini_client.lpk for Lazarus
 server/          mvmini_server.pas (mvmini-server), custom_server.pas (with the example extensions)
 extensions/      orders, accounts, search (extensions), bookkeys (a write hook), extutil;
                  lua/accounts.lua: ACCOUNTS.TRANSFER as a Lua command
@@ -199,6 +220,7 @@ book/            Using the MV Mini System (the PDF, its HTML source, make-book.s
 bin/             what build.sh makes
 build.sh         builds everything with fpc; ./build.sh test also runs the tests
 install.sh       installs the server, programs, units and clients; uninstall.sh removes them
+build.ps1        the same on Windows; build-dlls.ps1 builds OpenSSL and Lua there (WINDOWS.md)
 make-release.sh  builds dist/mvmini-VERSION.zip; release/README.md is the download page's README
 CHANGES.md       release notes
 ```

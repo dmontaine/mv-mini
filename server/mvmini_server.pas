@@ -28,17 +28,26 @@
 program mvmini_server;
 
 {$mode objfpc}{$H+}
+{$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF}
 
 uses
   { cmem: the C library's malloc, whose threads share their heaps -- FPC's own heap gives each
     thread pages of its own, about 110 KB of memory per idle connection }
-  cthreads, cmem, SysUtils, BaseUnix, MvMini, MvEngine, MvProto, MvExt, MvServe, MvLua;
+  {$IFDEF UNIX}cthreads, cmem, {$ENDIF}SysUtils, {$IFDEF UNIX}BaseUnix{$ELSE}MvOs{$ENDIF},
+  MvMini, MvEngine, MvProto, MvExt, MvServe, MvLua;
 
 procedure Usage;
 begin
+{$IFDEF WINDOWS}
+  { no Unix sockets here, so neither unix: nor --allow-uid / --allow-gid (still accepted, to no effect) }
+  WriteLn('usage: mvmini-server FOLDER [--host 127.0.0.1] [--port 7171] [--token-file FILE]');
+  WriteLn('                    [--admin-token-file FILE] [--tokens-file FILE] [--backup-dir DIR]');
+  WriteLn('                    [--tls-cert FILE --tls-key FILE]');
+{$ELSE}
   WriteLn('usage: mvmini-server FOLDER [--host 127.0.0.1|unix:/PATH] [--port 7171] [--token-file FILE]');
   WriteLn('                    [--admin-token-file FILE] [--tokens-file FILE] [--backup-dir DIR]');
   WriteLn('                    [--allow-uid N,..] [--allow-gid N,..] [--tls-cert FILE --tls-key FILE]');
+{$ENDIF}
   WriteLn('                    [--no-sync] [--lua-dir DIR [--lua-path DIRS] [--lua-max-steps N] [--lua-max-mb N]]');
   Halt(2);
 end;
@@ -104,14 +113,44 @@ begin
   end;
 end;
 
+{ how to make a secret file the owner's alone. On Windows the commands name the file and the user (DOMAIN\user, so a domain
+  account is not taken for a local one), so they run as printed in PowerShell and in cmd alike. takeown makes you its owner
+  (the server refuses a file someone else owns); /reset drops entries given to others by hand; /inheritance:r then drops
+  those from the folder }
+function PrivateHint(const Path: string): string;
+{$IFDEF WINDOWS}
+var
+  Who: string;
+{$ENDIF}
+begin
+{$IFDEF WINDOWS}
+  Who := GetEnvironmentVariable('USERNAME');
+  if GetEnvironmentVariable('USERDOMAIN') <> '' then Who := GetEnvironmentVariable('USERDOMAIN') + '\' + Who;
+  Result := 'make it yours alone first: takeown /f "' + Path + '", icacls "' + Path + '" /reset, then icacls "' + Path +
+    '" /inheritance:r /grant:r "' + Who + ':F"';
+{$ELSE}
+  Result := 'chmod o-rwx it first';
+{$ENDIF}
+end;
+
 { fs.GetPosixMode: True with the mode when the file is there }
 function PosixMode(const Path: string; out Mode: LongWord): Boolean;
 var
   St: Stat;
+{$IFDEF WINDOWS}
+  Known: Boolean;
+{$ENDIF}
 begin
   Mode := 0;
   Result := fpStat(Path, St) = 0;
+{$IFDEF WINDOWS}
+  { no mode bits: 0600, or 0666 when the file's ACL lets anyone else read, write or change it (or
+    can't be read) }
+  if Result then
+    if OthersMayUse(Path, Known) then Mode := &666 else Mode := &600;
+{$ELSE}
   if Result then Mode := St.st_mode and &7777;
+{$ENDIF}
 end;
 
 { fs.ReadAllText: the whole file, or False with Why }
@@ -155,7 +194,7 @@ var
   Nl: LongInt;
 begin
   if PosixMode(Path, Md) and ((Md and &007) <> 0) then
-    Fail('other users may read the token file ' + Path + ': chmod o-rwx it first');
+    Fail('other users may read the token file ' + Path + ': ' + PrivateHint(Path));
   if not ReadAll(Path, T, Why) then Fail('cannot read the token file ' + Path + ': ' + Why);
   Nl := Pos(#10, T);
   if Nl > 0 then T := Copy(T, 1, Nl - 1);
@@ -174,12 +213,32 @@ begin
   end;
 end;
 
+{ a folder, a file there: on Windows through MvOs (long and non-ASCII paths), not SysUtils }
+function DirThere(const D: string): Boolean;
+begin
+  Result := {$IFDEF WINDOWS}IsFolder(D){$ELSE}DirectoryExists(D){$ENDIF};
+end;
+
+function FileThere(const F: string): Boolean;
+{$IFDEF WINDOWS}
+var
+  St: Stat;
+begin
+  FillChar(St, SizeOf(St), 0);
+  Result := (FpStat(F, St) = 0) and not FPS_ISDIR(St.st_mode);
+end;
+{$ELSE}
+begin
+  Result := FileExists(F);
+end;
+{$ENDIF}
+
 { fs.CreateDirAll( dir, &o700 ) }
 procedure MakeDirs(const Dir: string);
 var
   Parent: string;
 begin
-  if (Dir = '') or DirectoryExists(Dir) then Exit;
+  if (Dir = '') or DirThere(Dir) then Exit;
   Parent := ExtractFileDir(ExcludeTrailingPathDelimiter(Dir));
   if (Parent <> '') and (Parent <> Dir) then MakeDirs(Parent);
   fpMkdir(Dir, &700);
@@ -265,14 +324,14 @@ begin
   if Length(TlsKey) > 0 then
     { the key proves the server is this server: like a token, it is its owner's alone }
     if PosixMode(TlsKey, Md) and ((Md and &007) <> 0) then
-      Fail('other users may read the TLS key ' + TlsKey + ': chmod o-rwx it first');
+      Fail('other users may read the TLS key ' + TlsKey + ': ' + PrivateHint(TlsKey));
 
   if Length(TablesFile) > 0 then
   begin
     if (Length(TokenFile) > 0) or (Length(AdminFile) > 0) then
       Fail('--tokens-file replaces --token-file and --admin-token-file: give it alone', 2);
     if PosixMode(TablesFile, Md) and ((Md and &007) <> 0) then
-      Fail('other users may read the tokens file ' + TablesFile + ': chmod o-rwx it first');
+      Fail('other users may read the tokens file ' + TablesFile + ': ' + PrivateHint(TablesFile));
     if not ReadAll(TablesFile, TT, Why) then Fail('cannot read the tokens file ' + TablesFile + ': ' + Why);
     Token := TT + #10;                    { a line feed marks it as a table for Serve }
   end;
@@ -294,8 +353,8 @@ begin
   { no token on TCP: the folder's own, made once }
   if (Length(Token) = 0) and (LowerCase(Copy(Host, 1, 5)) <> 'unix:') then
   begin
-    Tf := Folder + '/server.token';
-    if not FileExists(Tf) then
+    Tf := Folder + {$IFDEF WINDOWS}'\server.token'{$ELSE}'/server.token'{$ENDIF};   { as Windows writes a path, in the message too }
+    if not FileThere(Tf) then
     begin
       MakeDirs(Folder);
       Nt := NewToken;

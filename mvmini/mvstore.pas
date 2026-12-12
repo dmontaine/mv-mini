@@ -47,7 +47,7 @@ unit MvStore;
 
 interface
 
-uses SysUtils, BaseUnix, Generics.Collections, MvMini;
+uses SysUtils, {$IFDEF UNIX}BaseUnix{$ELSE}MvOs{$ENDIF}, Generics.Collections, MvMini;
 {$WARN 4046 OFF}   { again: compiling a used unit resets it }
 
 const
@@ -63,10 +63,12 @@ const
   PRIVATE_DIR = &700;
   PRIVATE_FILE = &600;
 
+{$IFDEF UNIX}
   { not in FPC 3.2.2's BaseUnix (Linux values) }
   O_CLOEXEC = $80000;
   F_DUPFD_CLOEXEC = 1030;
   FD_CLOEXEC = 1;
+{$ENDIF}
 
 type
   { Where a live entry is, and its value's length: enough to read the value with one read. }
@@ -129,6 +131,13 @@ type
     procedure FlushFailed(const Why: string);    { as a failed flush in Append }
   private
     FD: cint;
+    { Windows: the file opened a second time, for group commit's flushes (FlushJob copies it).
+      A flush through a copy of FD holds FD's file object, and every write through FD waited for
+      it (measured: 100-byte writes 5 ms on average, up to 0.2 s, against 3 us); through a file
+      object of its own they do not wait, and FlushFileBuffers still flushes the whole file.  Kept
+      open, since opening a file for writing costs a flush of its own (5.7 ms against 1 ms).
+      -1 on Linux, or when it could not be opened: then FD is copied }
+    FlushFD: cint;
     Offs: TLocMap;
     EndPos: Int64;                               { where the next entry goes: the log's end }
     AllocEnd: Int64;                             { the file's size: zeros from EndPos to here }
@@ -186,9 +195,11 @@ function FsErrText(Err: LongInt): string;
 
 implementation
 
+{$IFDEF UNIX}
 uses Unix, Syscall;
 
 function c_fallocate(fd: cint; mode: cint; offset, len: Int64): cint; cdecl; external 'c' name 'fallocate';
+{$ENDIF}
 
 type
   TIoVec = record
@@ -196,7 +207,9 @@ type
     Len: SizeUInt;
   end;
 
+{$IFDEF UNIX}
 function c_pwritev(fd: cint; iov: Pointer; iovcnt: cint; offset: Int64): SizeInt; cdecl; external 'c' name 'pwritev';
+{$ENDIF}
 
 var
   StoreGens: Int64 = 0;                          { the last TMvStore.Gen given }
@@ -425,9 +438,22 @@ var
   I: LongInt;
 begin
   I := Length(Path);
+{$IFDEF WINDOWS}
+  { \ too, and a drive's root (C:\ or C:/) is a folder of its own; C:data is in the current
+    folder of drive C:, which is C:. }
+  while (I > 0) and not (Path[I] in ['/', '\']) do Dec(I);
+  if I = 0 then
+  begin
+    if (Length(Path) >= 2) and (Path[2] = ':') then Exit(Copy(Path, 1, 2) + '.');
+    Exit('.');
+  end;
+  if I = 1 then Exit(Path[1]);
+  if (I = 3) and (Path[2] = ':') then Exit(Copy(Path, 1, 3));
+{$ELSE}
   while (I > 0) and (Path[I] <> '/') do Dec(I);
   if I = 0 then Exit('.');
   if I = 1 then Exit('/');
+{$ENDIF}
   Result := Copy(Path, 1, I - 1);
 end;
 
@@ -495,7 +521,11 @@ end;
 function SyncDataFd(FD: cint; var Msg: string): Boolean;
 begin
   repeat
+{$IFDEF UNIX}
     if Do_SysCall(syscall_nr_fdatasync, TSysParam(FD)) = 0 then Exit(True);
+{$ELSE}
+    if FpFdatasync(FD) = 0 then Exit(True);
+{$ENDIF}
   until fpgeterrno <> ESysEINTR;
   Msg := FsErrText(fpgeterrno);
   Result := False;
@@ -571,6 +601,7 @@ begin
   SyncWrites := True;
   Failed := False;
   FD := -1;
+  FlushFD := -1;
   Offs := TLocMap.Create;
 end;
 
@@ -650,6 +681,10 @@ begin
     FD := -1;
     Exit(MV_IO);
   end;
+{$IFDEF WINDOWS}
+  FlushFD := FpReopen(FD);
+  if FlushFD < 0 then FlushFD := -1;
+{$ENDIF}
   if not Existed then
   begin
     { a new file: make its name in the folder durable before anything is stored in it }
@@ -993,6 +1028,11 @@ begin
     FpClose(FD);
     FD := -1;
   end;
+  if FlushFD >= 0 then
+  begin
+    FpClose(FlushFD);
+    FlushFD := -1;
+  end;
   Pending := False;
   if Group <> nil then Group.Forget(Self);
   Offs.Clear;
@@ -1325,7 +1365,8 @@ begin
   UpTo := EndPos;
   if (FD < 0) or (not Pending) or Failed then Exit(False);
   { a handle of its own: the store may close or swap its file (Compact) while it is flushed }
-  DupFd := FpFcntl(FD, F_DUPFD_CLOEXEC, 0);
+  if FlushFD >= 0 then DupFd := FpFcntl(FlushFD, F_DUPFD_CLOEXEC, 0)
+  else DupFd := FpFcntl(FD, F_DUPFD_CLOEXEC, 0);
   Result := DupFd >= 0;
 end;
 

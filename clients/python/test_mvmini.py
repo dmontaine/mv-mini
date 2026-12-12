@@ -18,7 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import mvmini  # noqa: E402
 
-SERVER = os.path.join(HERE, "..", "..", "bin", "mvmini-server")
+WINDOWS = os.name == "nt"
+SERVER = os.path.join(HERE, "..", "..", "bin", "mvmini-server" + (".exe" if WINDOWS else ""))
 TOKEN = "py-test-token-0123456789"
 HAVE_LIB = mvmini.library_path() is not None
 needs_lib = unittest.skipUnless(HAVE_LIB, "libmvmini.so not found (./build.sh makes bin/libmvmini.so)")
@@ -365,7 +366,8 @@ class ProgramChecks:
 
     def run_prog(self, name, *args, stdin="", code=0):
         r = subprocess.run([sys.executable, "-W", "error", os.path.join(PROGRAMS, name)] + list(args),
-                           input=stdin, capture_output=True, text=True, env=self.env, timeout=120)
+                           input=stdin, capture_output=True, text=True, encoding="utf-8",
+                           env=dict(self.env, PYTHONIOENCODING="utf-8"), timeout=120)   # a pipe: UTF-8, as on Linux
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         return r.stdout
 
@@ -579,8 +581,12 @@ class EmbeddedTests(unittest.TestCase):
         # and its floating point untouched
         code = r"""
 import os, signal, sys, time
-signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+WINDOWS = os.name == "nt"           # no SIGPIPE, no /proc, and os.kill(SIGINT) ends a process there
+if not WINDOWS:
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 def masks():
+    if WINDOWS:
+        return [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGBREAK)]
     return [l for l in open("/proc/self/status") if l.startswith(("SigIgn", "SigCgt", "SigBlk"))]
 before, handler = masks(), signal.getsignal(signal.SIGINT)
 sys.path.insert(0, sys.argv[1])
@@ -592,7 +598,10 @@ assert masks() == before, (before, masks())
 assert signal.getsignal(signal.SIGINT) is handler
 assert str(float("inf") - float("inf")) == "nan" and 1e308 * 10 == float("inf")
 try:
-    os.kill(os.getpid(), signal.SIGINT)
+    if WINDOWS:
+        signal.raise_signal(signal.SIGINT)
+    else:
+        os.kill(os.getpid(), signal.SIGINT)
     time.sleep(2)
     print("no KeyboardInterrupt")
 except KeyboardInterrupt:
@@ -609,7 +618,7 @@ db.close()
         srv = Server(self.tmp, "nl")
         self.addCleanup(srv.stop)
         code = r"""
-import sys
+import os, sys
 sys.path.insert(0, sys.argv[1])
 import mvmini
 assert mvmini.library_path() is None
@@ -620,7 +629,8 @@ try:
     mvmini.open_folder(sys.argv[2])
     print("opened?")
 except mvmini.MvError as e:
-    print(e.status, "libmvmini.so" in e.message and "./build.sh" in e.message)
+    print(e.status, ("libmvmini.dll" in e.message and "build.ps1" in e.message) if os.name == "nt" else
+                    ("libmvmini.so" in e.message and "./build.sh" in e.message))
 """
         env = dict(os.environ, MVMINI_LIB=os.path.join(self.tmp, "none", "libmvmini.so"))
         r = subprocess.run([sys.executable, "-c", code, HERE, os.path.join(self.tmp, "db"), srv.where, TOKEN],
@@ -630,6 +640,13 @@ except mvmini.MvError as e:
 
 
 class UnixSocketTests(unittest.TestCase):
+    @unittest.skipUnless(WINDOWS, "Windows only")
+    def test_unix_socket_refused(self):
+        with self.assertRaises(mvmini.MvError) as e:
+            mvmini.connect("unix:" + os.path.join(tempfile.gettempdir(), "x.sock"))
+        self.assertIn("not available on Windows", e.exception.message)
+
+    @unittest.skipIf(WINDOWS, "no unix: sockets on Windows")
     def test_unix_socket(self):
         tmp = tempfile.mkdtemp(prefix="mvmini-py-")
         self.addCleanup(shutil.rmtree, tmp, True)

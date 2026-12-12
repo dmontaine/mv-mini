@@ -151,7 +151,8 @@ function EnableLua(const Dir, LibPath: string; var ErrMsg: string; MaxSteps: Int
       anything else               a folder (./data, /srv/mv, data): opened embedded
 
   A WHERE that starts with unix: is a server; one with a ':' and no '/' is a server; the rest
-  are folders.  So a folder whose name holds a ':' is written with a '/' (./a:b). }
+  are folders.  So a folder whose name holds a ':' is written with a '/' (./a:b).  On Windows a
+  '\' or a drive (C:\data, C:data) makes it a folder too, and unix: is refused. }
 function IsFolderWhere(const Where: string): Boolean;
 { Where, else $MVMINI_WHERE, else Default, else 127.0.0.1:7171. }
 function DefaultWhere(const Where: string; const Default: string = ''): string;
@@ -445,6 +446,13 @@ end;
 function IsFolderWhere(const Where: string): Boolean;
 begin
   if LowerCase(Copy(Where, 1, 5)) = 'unix:' then Exit(False);
+{$IFDEF WINDOWS}
+  { Windows: a \ is a folder too, and so is a drive (C:, C:\data, C:data) -- a letter, a ':'
+    and then no port number }
+  if Pos('\', Where) > 0 then Exit(True);
+  if (Length(Where) >= 2) and (Where[1] in ['A'..'Z', 'a'..'z']) and (Where[2] = ':') and
+     ((Length(Where) = 2) or not (Where[3] in ['0'..'9'])) then Exit(True);
+{$ENDIF}
   Result := (Pos(':', Where) = 0) or (Pos('/', Where) > 0);
 end;
 

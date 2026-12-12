@@ -29,8 +29,9 @@
 program LibraryApp;
 
 {$mode objfpc}{$H+}
+{$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF}
 
-uses SysUtils, Character, BaseUnix, TermIO, MvMini, MvEmbedded, MvArgs;
+uses SysUtils, Character, {$IFDEF UNIX}BaseUnix, TermIO, {$ENDIF}MvMini, MvEmbedded, MvArgs;
 
 const
   USAGE = 'library FOLDER | HOST:PORT | tls:HOST:PORT | unix:/PATH';
@@ -623,6 +624,52 @@ var
   InBuf: string;
   InEof: Boolean;
 
+{$IFDEF WINDOWS}
+{ Windows: a console is read as UTF-16 (ReadConsoleW) and made UTF-8, which works for every
+  character whatever the console's code page; a pipe or a file is read as its bytes }
+function GetStdHandle(N: LongInt): PtrUInt; stdcall; external 'kernel32';
+function GetConsoleMode(H: PtrUInt; var M: LongWord): LongBool; stdcall; external 'kernel32';
+function ReadConsoleW(H: PtrUInt; Buf: PWideChar; N: LongWord; var Got: LongWord; Ctl: Pointer): LongBool;
+  stdcall; external 'kernel32';
+
+function StdIn_: PtrUInt;
+begin
+  Result := GetStdHandle(-10);                   { STD_INPUT_HANDLE }
+end;
+
+function IsATTY(Fd: LongInt): LongInt;
+var
+  M: LongWord;
+begin
+  M := 0;
+  if GetConsoleMode(StdIn_, M) then Result := 1 else Result := 0;
+end;
+
+{ some of standard input as UTF-8: >0 bytes, 0 at the end, <0 on a failure }
+function ReadStdIn(var Chunk; Size: LongInt): LongInt;
+var
+  W: array[0..8191] of WideChar;
+  Got: LongWord;
+  U: UnicodeString;
+  S: string;
+begin
+  if IsATTY(0) = 1 then
+  begin
+    Got := 0;
+    if not ReadConsoleW(StdIn_, @W[0], Length(W), Got, nil) then Exit(-1);
+    if Got = 0 then Exit(0);
+    SetString(U, PWideChar(@W[0]), Got);
+    if U[1] = #26 then Exit(0);                  { Ctrl+Z, Enter: the end, as Ctrl+D on Linux }
+    S := UTF8Encode(U);
+    if Length(S) > Size then SetLength(S, Size); { never: 8192 UTF-16 units fit in 64 KB }
+    Move(S[1], Chunk, Length(S));
+    Result := Length(S);
+  end
+  else
+    Result := FileRead(THandle(StdIn_), Chunk, Size);
+end;
+{$ENDIF}
+
 { the next line of standard input, its line break kept; False at the end }
 function ReadLine(out Ln: string): Boolean;
 var
@@ -636,12 +683,20 @@ begin
     begin
       Ln := Copy(InBuf, 1, P);
       Delete(InBuf, 1, P);
+{$IFDEF WINDOWS}
+      { CR LF from a console or a Windows file: the line as on Linux }
+      if (Length(Ln) >= 2) and (Ln[Length(Ln) - 1] = #13) then Delete(Ln, Length(Ln) - 1, 1);
+{$ENDIF}
       Exit(True);
     end;
     if InEof then Break;
+{$IFDEF WINDOWS}
+    N := ReadStdIn(Chunk, SizeOf(Chunk));
+{$ELSE}
     repeat
       N := fpRead(0, Chunk, SizeOf(Chunk));
     until (N >= 0) or (fpgeterrno <> ESysEINTR);
+{$ENDIF}
     if N <= 0 then
       InEof := True
     else

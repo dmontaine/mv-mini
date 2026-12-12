@@ -34,6 +34,10 @@ ul, ol { margin: 0 0 0.8em; padding-left: 1.4em; }
 li { margin-bottom: 0.25em; }
 .note, .sidebar { border: 1px solid #c9d3dc; background: #f5f8fb; padding: 0.55em 0.8em; margin: 0.6em 0 1em; break-inside: avoid; border-radius: 3px; }
 .sidebar { background: #fbfaf2; border-color: #ddd3a8; }
+.windows { background: #efefef; border-left: 3px solid #6b6b6b; padding: 0.5em 0.8em; margin: 0.6em 0 1em; break-inside: avoid; font-size: 0.95em; }
+.windows > b:first-child { font-family: "DejaVu Sans", "Liberation Sans", "Noto Sans CJK JP", sans-serif; }
+.windows > :last-child { margin-bottom: 0; }
+.windows code { background: #e2e2e2; }
 .cover { height: 9in; display: flex; flex-direction: column; justify-content: center; }
 .cover .t1 { font-size: 34pt; font-weight: bold; color: #234e70; line-height: 1.1; }
 .cover .t2 { font-size: 14pt; color: #4b6b86; margin-top: 0.6em; }
@@ -92,7 +96,9 @@ a { color: #234e70; }
 <li><a href="#ch15"><span class="n">15</span>Clients in other languages</a>
   <ul><li>Python</li><li>Lua, and behind nginx</li><li>tiko</li></ul></li>
 <li><a href="#ch16"><span class="n">16</span>Storage, safety and operations</a></li>
-<li><a href="#ch17"><span class="n">17</span>Reference</a>
+<li><a href="#ch17"><span class="n">17</span>MV Mini on Windows</a>
+  <ul><li>the zip, building, your own programs</li><li>the server, tokens, TLS, the firewall</li><li>file names, moving folders</li><li>clients</li></ul></li>
+<li><a href="#ch18"><span class="n">18</span>Reference</a>
   <ul><li>TMvDatabase</li><li>the units' functions</li><li>status codes</li><li>limits</li></ul></li>
 <li><a href="#apA"><span class="n">A</span>The wire protocol</a></li>
 <li><a href="#apB"><span class="n">B</span>The files on disk</a></li>
@@ -168,6 +174,7 @@ a { color: #234e70; }
 <li><b>Lazarus</b>, only for the browser and for GUI programs: <code>sudo apt install lazarus</code>.</li>
 <li><b>OpenSSL 3</b> (<code>libssl.so.3</code>, on any current Linux) for TLS, and <b>Lua 5.4</b> (<code>liblua5.4.so.0</code>) for Lua commands. Each is loaded when it is first needed, so a program that never uses TLS or Lua never needs them.</li>
 </ul>
+<div class="windows"><b>On Windows.</b> The release is <code>win-mvmini-<!--VERSION-->.zip</code>, which is unpacked and run from its folder, with OpenSSL and Lua included. <code>.\build.ps1</code> and <code>.\build.ps1 test</code> take the place of <code>build.sh</code>. Chapter 17 has both.</div>
 
 <h2>From the release zip</h2>
 <pre class="code">unzip mvmini-<!--VERSION-->.zip
@@ -201,6 +208,7 @@ fpc -O2 -Fu/path/to/MV-Mini/mvmini myprog.pas                     # from the sou
 <li>An embedded program, or one that runs a service, adds <code>MvEmbedded</code>. It has threads, so on Unix put <code>cthreads</code> first in its <code>uses</code>. A server should put <code>cmem</code> after it: the C library's memory manager shares one heap between threads, which keeps an idle connection's memory small.</li>
 <li>A program with several threads gives each thread its own <code>TMvDatabase</code>, and puts <code>cthreads</code> first as well.</li>
 </ul>
+<div class="windows"><b>On Windows.</b> A program needs no <code>cthreads</code> or <code>cmem</code>, but should carry MV Mini's UTF-8 manifest, a line given in chapter 17. Without it, names outside the system's code page are lost.</div>
 <p><b>In Lazarus,</b> open <code>mvmini/mvmini_client.lpk</code> (in the source tree, or in the folder <code>install.sh</code> made) once (Package, Open Package File) and add it to a project (Project Inspector, Add, New Requirement, <code>mvmini_client</code>). Then <code>uses MvMini;</code> works. The package holds every unit, so <code>uses MvEmbedded;</code> works too, for a folder opened in the program itself (a Lazarus project already puts <code>cthreads</code> first in its uses on Unix, which embedded mode needs).</p>
 
 <h2>Testing</h2>
@@ -241,6 +249,7 @@ fpc -O2 -Fu/path/to/MV-Mini/mvmini myprog.pas                     # from the sou
 <pre class="code">mvmini-server ./served-data &amp;                  # prints where it put its token
 export MVMINI_TOKEN=$(cat served-data/server.token)
 bin/hello 127.0.0.1:7171</pre>
+<div class="windows"><b>On Windows.</b> A folder is written <code>.\data</code>, <code>C:\data</code> or <code>data</code>; a backslash or a drive letter makes it a folder. Start the server in a window of its own, then give the client its token with <code>$env:MVMINI_TOKEN = Get-Content .\served-data\server.token</code>.</div>
 <p>In your own program, <code>OpenWhere( Where, Token, Db )</code> does the same, with the token given; the <code>TMvDatabase</code> it makes is yours to free. Or say which you mean:</p>
 <pre class="code">Db := TMvEmbeddedDb.Create;    Db.Open('./data');                                   { embedded }
 Db := TMvDatabase.Create;      Db.ConnectTo('127.0.0.1:7171', Token);               { a server }
@@ -327,7 +336,7 @@ if P &gt; 0 then AssocRemove(Book, '6,7', P);          { both halves, always }</
 <h1 id="ch5"><span class="num">5</span>Files and records</h1>
 
 <h2>Status codes and errors</h2>
-<p>Every <code>TMvDatabase</code> call returns a <code>LongInt</code> status. <code>MV_OK</code> is 0. Each failure has its own code (the full list is in chapter 17), <code>LastError</code> gives a sentence for people, <code>StatusName(St)</code> gives <code>'MV_LOCKED'</code> and <code>StatusText(St)</code> a few words. Check the status of every call whose failure matters.</p>
+<p>Every <code>TMvDatabase</code> call returns a <code>LongInt</code> status. <code>MV_OK</code> is 0. Each failure has its own code (the full list is in chapter 18), <code>LastError</code> gives a sentence for people, <code>StatusName(St)</code> gives <code>'MV_LOCKED'</code> and <code>StatusText(St)</code> a few words. Check the status of every call whose failure matters.</p>
 <pre class="code">case Db.Read('CUSTOMERS', Id, Rec) of
   MV_OK:        { use Rec };
   MV_NOT_FOUND: WriteLn('no customer ', Id);
@@ -348,6 +357,7 @@ end;</pre>
 <tr><td><code>FileInfo(File, Info)</code></td><td>1 records · 2 bytes on disk · 3 live bytes · 4 sync mode · 5–6 the limits · 7 indexed fields · 8 their conversions</td></tr>
 </table>
 <p>Through a service with an admin token, <code>DeleteFile</code>, <code>SetLimits</code> and <code>SetFileSync</code> are for admin sessions only (chapter 10). File names are 1–64 characters: a letter, then letters, digits, <code>_</code>, <code>.</code> or <code>-</code>. Upper case is the custom (<code>CUSTOMERS</code>), and names are case-sensitive: <code>Customers</code> does not find <code>CUSTOMERS</code>. So that a database folder works on Linux and on Windows, <code>CreateFile</code> refuses with <code>MV_BAD_NAME</code> a name that differs only in case from an existing file's, and a name Windows reserves for a device (<code>CON</code>, <code>PRN</code>, <code>AUX</code>, <code>NUL</code>, <code>COM1</code>–<code>COM9</code>, <code>LPT1</code>–<code>LPT9</code>, also before a dot, as in <code>CON.OLD</code>).</p>
+<div class="windows"><b>On Windows.</b> A folder that already holds two files whose names differ only in case, made on Linux before this rule, is refused when it is opened, and the message names them. Give one of them another name on Linux first: chapter 17 says how.</div>
 
 <h2>Record ids</h2>
 <p>An id is 1 to 255 bytes of valid UTF-8, with no marks and no control characters. <code>Zoë</code>, <code>2026-12-11*7</code> and <code>東京</code> are all good ids.</p>
@@ -594,6 +604,7 @@ N := Db.FieldNo('BOOKS', 'title');                    { 1: names match in any ca
 <li>Before its token is accepted, a client may send only 64 KB, within 10 seconds from connecting (the whole HELLO, however slowly it arrives), or it is dropped, and at most 16 connections may be waiting to do so. At most 512 connections are served at once.</li>
 <li>Off loopback, every token must be at least 16 bytes.</li>
 </ul>
+<div class="windows"><b>On Windows.</b> An access list that admits only you, SYSTEM and Administrators takes the place of mode 0600. A refused token file comes with the <code>icacls</code> commands that make it yours alone. Chapter 17 makes a token in PowerShell.</div>
 
 <h2>Sessions</h2>
 <ul>
@@ -612,6 +623,7 @@ N := Db.FieldNo('BOOKS', 'title');                    { 1: names match in any ca
 
 Db.ConnectTo('unix:/run/mvmini/mvmini.sock');</pre>
 <p>A socket file left by a server that died is replaced; one in use by a running server is not.</p>
+<div class="windows"><b>On Windows.</b> MV Mini does not use Unix sockets. Use TCP on the same machine, <code>127.0.0.1</code> and a port, with a token. An address starting with <code>unix:</code> is refused.</div>
 
 <h2>Keeping a connection</h2>
 <p><code>Ping</code> answers <code>MV_OK</code> while the database answers. After a server restart, a call answers <code>MV_NETWORK</code>; <code>Reconnect</code> connects again with what <code>Connect</code> was given. The old session is gone, with its locks and transaction, so redo whatever they protected. The client ignores <code>SIGPIPE</code>, so a server that goes away is an <code>MV_NETWORK</code> status, not the end of your program.</p>
@@ -640,9 +652,11 @@ sudo chown root:mvmini /etc/mvmini/library.token &amp;&amp; sudo chmod 0640 /etc
 sudo systemctl enable --now mvmini@library</pre>
 <p>Each instance has its own folder, port (or socket) and token, and a folder's lock lets only one server open it, so two instances can never share one. <code>service/README.md</code> has the details.</p>
 <p>SIGTERM, which is what <code>systemctl stop</code> sends, stops the server cleanly: no new work is taken, running commands finish, and the folder is closed. Writes are synced as they happen, so SIGKILL or a power cut loses nothing that was acknowledged (chapter 16).</p>
+<div class="windows"><b>On Windows.</b> systemd is Linux's, and MV Mini has no Windows service. The server runs in a window of its own. Ctrl+C, or closing its window in Windows Terminal, stops it cleanly, as SIGTERM does.</div>
 
 <h2>From other machines</h2>
 <p>Without TLS the service speaks plain TCP, and says so when it starts on an address other than loopback: anyone on the network path can read the token and the data. To reach it from other machines, give it TLS, or keep it on loopback and use an SSH tunnel (<code>ssh -L 7171:127.0.0.1:7171 dbhost</code>) or a VPN. Either way, give it a token file (and an admin token for the operations that change how the database is kept), and limit who can reach the port with a firewall.</p>
+<div class="windows"><b>On Windows.</b> The first time the server listens on a network address, Windows Firewall asks whether to allow it. "Allow" admits every computer on that kind of network to every port the server opens. Chapter 17 has a narrower rule, and says how to find and remove what the question made.</div>
 
 <h2>TLS</h2>
 <p>Give the server a certificate and its private key, as PEM files (the key in PKCS#8, the form <code>openssl</code> writes today), and every TCP connection begins with a TLS handshake. The token and everything after it are then encrypted, and the client knows it is talking to this server. For a database used inside one organization, a self-signed certificate is enough: the clients are given the certificate itself to trust.</p>
@@ -659,6 +673,7 @@ Db.Connect('dbhost', 7171, Token);
 Db.ConnectTo('tls:dbhost:7171', Token, '/etc/mvmini/tls.crt');</pre>
 <p>With a certificate from a public authority, <code>UseTls</code> needs no file: the system's trusted roots are used. A second argument, <code>UseTls(CaFile, 'db.example.com')</code>, checks a different name than the one connected to. A certificate that doesn't check out gets <code>MV_NETWORK</code>, with OpenSSL's reason. The tools take <code>tls:HOST:PORT</code> as their <code>WHERE</code>, with the certificate to trust in <code>MVMINI_TLS_CA</code>.</p>
 <p>TLS (1.2 or later) is done by the system's OpenSSL 3, which <code>MvTls</code> and <code>MvTlsServer</code> load when it is first needed.</p>
+<div class="windows"><b>On Windows.</b> OpenSSL 3 comes with MV Mini, in <code>bin\</code>. The trusted roots are those in Windows' own store. Windows fetches many of them only when it first needs one, so a public certificate whose root this computer has never used is refused until Windows has fetched it, which happens the first time Edge or another Windows program meets a certificate from the same authority. Naming a CA file avoids this. Windows has no <code>openssl</code> command, so chapter 17 makes the certificate and key in PowerShell 7.</div>
 
 <p>nginx can also provide the TLS, in front of a server on loopback (chapter 11).</p>
 
@@ -683,6 +698,7 @@ Svc.Free;</pre>
 
 <!-- ================================================================== 11 -->
 <h1 id="ch11"><span class="num">11</span>Behind nginx</h1>
+<div class="windows"><b>On Windows.</b> This chapter's setups are for Linux, and have not been tried on Windows.</div>
 <p>nginx can stand in front of <code>mvmini-server</code> in two ways, and one nginx can do both:</p>
 <ul>
 <li><b>Stream:</b> nginx passes the binary protocol on, byte for byte, with TLS, limits and logs of its own. The clients are the usual ones and keep locks across calls, transactions and <code>WaitChange</code>. Each still signs in with a token of the server.</li>
@@ -823,6 +839,7 @@ Db.ListExtensions(Names);                                     { 'ORDERS.POST' ..
 <li>Embedded programs, and programs that run a <code>TMvService</code>, call <code>EnableLua(Dir, LibPath, ErrMsg)</code> in <code>MvEmbedded</code> before <code>Open</code> or <code>Start</code>.</li>
 <li>The server needs Lua 5.4 (<code>liblua5.4.so.0</code>), and loads it only with <code>--lua-dir</code>.</li>
 </ul>
+<div class="windows"><b>On Windows.</b> Lua 5.4 is <code>lua54.dll</code> in <code>bin\</code>, and the server finds its Lua files in <code>clients\lua</code>. Keep the script folder's path short and in ASCII: Lua opens the scripts itself.</div>
 <p><code>clients/lua/README.md</code> has the details.</p>
 
 <h2>Write hooks</h2>
@@ -965,6 +982,7 @@ with mvmini.open_folder("./data") as db:          # made if missing
     db.write("CUSTOMERS", "1", mvmini.join(["Ann Lee", "Paris"]))
     print(mvmini.extract(db.read("CUSTOMERS", "1"), 2))</pre>
 <p>It runs the engine through <code>libmvmini.so</code> (appendix C), which <code>./build.sh</code> makes and <code>install.sh</code> puts beside <code>mvmini.py</code>; <code>connect()</code> never needs it. While the folder is open, a server or another program gets <code>MV_IN_USE</code> for it. For another thread, <code>db.open_session()</code> gives another session on the same open folder. The Python programs take a folder as <code>WHERE</code> too, by the rules of chapter 3. Extension commands, Lua commands and write hooks need a server or a Pascal program.</p>
+<div class="windows"><b>On Windows.</b> <code>open_folder</code> uses <code>bin\libmvmini.dll</code>, or the file <code>MVMINI_LIB</code> names. <code>unix:</code> is refused.</div>
 
 <h2>Lua</h2>
 <p><code>clients/lua/mvmini.lua</code> is a client for Lua 5.1–5.4 and LuaJIT, through LuaSocket (and LuaSec for TLS), or inside nginx through its cosockets with a connection pool. Errors come back as <code>nil, message, status</code>, and <code>db:transaction(function(d) ... end)</code> commits, or rolls back on an error.</p>
@@ -1001,6 +1019,7 @@ print mvmini.Extract( rec, 2 )</pre>
 <tr><td><code>server.token</code></td><td>the token <code>mvmini-server</code> made, when it was given none (chapter 10)</td></tr>
 </table>
 <p>Everything MV Mini creates is its owner's alone, whatever the umask: the folder and backup folders are 0700 and every file 0600. For an embedded database these modes are the whole of its access control. Files are opened so that no program the server might start inherits them.</p>
+<div class="windows"><b>On Windows.</b> Data folders belong on NTFS. In place of the modes, the folders, files and backups that MV Mini makes get an access list that admits only you, SYSTEM and Administrators. A folder that already exists keeps its own. A stopped database's folder can be copied between Windows and Linux as it is: put the copy under your own user folder (chapter 17).</div>
 <p>The catalog records the folder's format. A folder written by a newer MV Mini is refused with <code>MV_VERSION</code> instead of being misread. Appendix B has the layout of every file, byte by byte.</p>
 
 <h2>The log</h2>
@@ -1016,6 +1035,7 @@ print mvmini.Extract( rec, 2 )</pre>
 <li><code>--no-sync</code> (or <code>Open(Folder, False)</code>) skips the flush. That is much faster, but the last writes before a power cut can be lost. They are still safe if only the program crashes. <code>SetFileSync</code> makes the same choice for one file.</li>
 <li>A transaction's writes are grouped or journaled first, so a crash leaves all of them or none (chapter 7). A damaged journal is discarded whole; it never stops the folder from opening.</li>
 </ul>
+<div class="windows"><b>On Windows.</b> The flushes are made with <code>FlushFileBuffers</code>, and the steps are the same. Opening files and journals left torn by a crash has been tested on Windows; a power cut during writes has not yet been.</div>
 
 <h2>Compaction</h2>
 <p>Old copies of changed and deleted records stay in the log until the file is compacted. <code>Compact(File)</code> writes the live records to a new file, flushes it and swaps it in atomically, so a crash in the middle leaves the old file whole. A file is also compacted on its own, when it's opened or after a write, once it's over 1 MiB and more than half of it is dead.</p>
@@ -1037,7 +1057,111 @@ print mvmini.Extract( rec, 2 )</pre>
 </ul>
 
 <!-- ================================================================== 17 -->
-<h1 id="ch17"><span class="num">17</span>Reference</h1>
+<h1 id="ch17"><span class="num">17</span>MV Mini on Windows</h1>
+<p>MV Mini runs on 64-bit Windows from the same sources as on Linux. The programs, the calls and their answers are the same, and so is every data folder: a folder made on one system opens on the other unchanged. This chapter covers what is different on Windows. The commands in it are for PowerShell.</p>
+
+<h2>What you need</h2>
+<ul>
+<li><b>Windows 10 version 1903 or later, or Windows 11, x86-64.</b></li>
+<li><b>NTFS</b> for data folders. Other file systems (exFAT, FAT32, network shares) are not tested and not supported.</li>
+<li><b>OpenSSL 3</b> for TLS and <b>Lua 5.4</b> for Lua commands come with MV Mini: <code>libcrypto-3-x64.dll</code>, <code>libssl-3-x64.dll</code> and <code>lua54.dll</code> are in <code>bin\</code>, with their licences. MV Mini loads them only from its own folder, never from the search path.</li>
+<li><b>Free Pascal 3.2</b> for win64, on its own or with Lazarus, only to build from source or to compile your own programs.</li>
+</ul>
+
+<h2>From the release zip</h2>
+<pre class="code">Expand-Archive win-mvmini-<!--VERSION-->.zip .
+cd win-mvmini-<!--VERSION--></pre>
+<p>Nothing is installed. Unpack the zip into a folder of your own, for example under your user folder, and run the programs from its <code>bin\</code> folder: <code>mvmini-server.exe</code>, <code>custom-server.exe</code>, <code>mvcsv.exe</code>, <code>mvdict.exe</code>, <code>mvbank.exe</code>, <code>hello.exe</code> and the other example programs, and <code>mvbrowser.exe</code>. Add <code>bin\</code> to your <code>Path</code> to run them from anywhere. To remove MV Mini, delete the folder; your data folders are wherever you put them.</p>
+<p>The units, the clients and the examples are in the same places as in the Linux release (chapter 1). The Python client finds <code>libmvmini.dll</code> in <code>bin\</code> by itself, and the server finds its Lua files in <code>clients\lua</code>.</p>
+
+<h2>Building from source</h2>
+<pre class="code">.\build.ps1             # everything build.sh builds, into bin\
+.\build.ps1 test        # the same, then the tests
+.\build-dlls.ps1        # OpenSSL and Lua from their source releases, into bin\</pre>
+<p><code>build.ps1</code> needs Free Pascal 3.2 for win64; with Lazarus it also builds the browser. <code>.\build.ps1 test</code> runs <code>selftest</code>, <code>test_mvmini</code>, the C library's test and the Python client's tests. The Unix socket tests are left out, and the C test and the Python tests are skipped when gcc or Python is not there.</p>
+<p><code>build-dlls.ps1</code> builds the three DLLs. It needs MSYS2, whose gcc also builds the C library's test:</p>
+<pre class="code">winget install MSYS2.MSYS2
+C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed mingw-w64-ucrt-x86_64-gcc make perl gnupg"</pre>
+<p>It checks each download against the SHA-256 written in it, and OpenSSL's release signature as well. The OpenSSL it builds reads its settings only from <code>C:\Program Files\Common Files\MV Mini\SSL</code>, a folder only an administrator can create or change, or from a file named in the <code>OPENSSL_CONF</code> environment variable, if you set one.</p>
+
+<h2>Your own programs</h2>
+<pre class="code">fpc -O2 -FuC:\path\to\win-mvmini-<!--VERSION-->\mvmini myprog.pas</pre>
+<p>A program for Windows does not need <code>cthreads</code> or <code>cmem</code>. To take UTF-8 arguments and paths, as MV Mini's own programs do, it carries MV Mini's manifest. Add this line after the program's first line, with the path to your copy:</p>
+<pre class="code">{$IFDEF WINDOWS}{$R C:\path\to\win-mvmini-<!--VERSION-->\mvmini\mvmini-utf8.rc}{$ENDIF}</pre>
+<p>Without it, Windows gives the program its arguments in the system's code page, and a name outside that code page is lost before MV Mini sees it. MV Mini's units expect UTF-8 strings. <code>libmvmini.dll</code> takes UTF-8 too, as its header says. In Lazarus, the package <code>mvmini/mvmini_client.lpk</code> works as on Linux.</p>
+
+<h2>Running the server</h2>
+<pre class="code">.\bin\mvmini-server.exe .\data</pre>
+<p>Given no token, the server makes one into <code>.\data\server.token</code> and prints where it is. A client of the same user, in another window, reads it:</p>
+<pre class="code">$env:MVMINI_TOKEN = Get-Content .\data\server.token
+.\bin\hello.exe 127.0.0.1:7171</pre>
+<p>Ctrl+C stops the server cleanly, and so does closing its window in Windows Terminal: no new work is taken, running commands finish and the folder is closed, as SIGTERM does on Linux. MV Mini has no Windows service, so the server runs in a window, while you are logged in.</p>
+<p>MV Mini does not use Unix sockets on Windows. A server on the same machine is reached over TCP, on <code>127.0.0.1</code> and a port, with a token. A <code>unix:</code> address is refused, by the server and by the clients, and <code>--allow-uid</code> and <code>--allow-gid</code> have no effect.</p>
+
+<h2>Tokens and private files</h2>
+<p>Where Linux uses mode 0700 or 0600, Windows uses an access list. A data folder, its <code>server.token</code> and a backup folder get one that admits only you, SYSTEM and Administrators, with nothing inherited from the folder above. A token, admin token, tokens or TLS key file that anyone else may read, write or change is refused.</p>
+<p>The access list is given when MV Mini makes the folder or file. A folder that already exists keeps the one it has: one copied from Linux or another computer, or one you made yourself. Under your own user folder that is already private. A folder made directly under <code>C:\</code> is not: every user of the machine may change it. Keep data folders under your user folder, or make one yours alone, with everything in it: the first command gives the folder to you alone, and the second makes everything in it take that from the folder:</p>
+<pre class="code">icacls FOLDER /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F"
+icacls "FOLDER\*" /reset /T</pre>
+<p>A file you make under your own user folder is already yours alone. One in a folder made directly under <code>C:\</code> is not: every user of the machine may read it. A file someone else owns is refused too. The server's refusal prints the commands that fix it, with the file and your user name filled in. In general they are:</p>
+<pre class="code">takeown /f FILE
+icacls FILE /reset
+icacls FILE /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:F"</pre>
+<p>To make a token of your own (in place of <code>head -c 24 /dev/urandom | base64</code>):</p>
+<pre class="code">$b = [byte[]]::new(24); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+[Convert]::ToBase64String($b) | Set-Content token.txt</pre>
+<p>Then <code>--token-file token.txt</code> gives it to the server, and <code>$env:MVMINI_TOKEN = Get-Content token.txt</code> to the tools.</p>
+
+<h2>TLS</h2>
+<p>Windows has no <code>openssl</code> command, so chapter 10's certificate is made in PowerShell 7 (Windows PowerShell 5.1 cannot write these files):</p>
+<pre class="code">$k = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+$r = [Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=dbhost", $k, 'SHA256')
+$n = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+$n.AddDnsName('dbhost'); $n.AddIpAddress([Net.IPAddress]'192.0.2.10')
+$r.CertificateExtensions.Add($n.Build())
+$c = $r.CreateSelfSigned([DateTimeOffset]::Now, [DateTimeOffset]::Now.AddDays(825))
+$c.ExportCertificatePem() | Set-Content tls.crt
+$k.ExportPkcs8PrivateKeyPem() | Set-Content tls.key</pre>
+<p>As with <code>openssl</code>, name every host name and address the clients will connect to. Keep <code>tls.key</code> under your own user folder, or make it yours alone with <code>icacls</code>. The server and the clients then take the files as in chapter 10: <code>--tls-cert tls.crt --tls-key tls.key</code>, and <code>tls:dbhost:7171</code> with <code>$env:MVMINI_TLS_CA = 'tls.crt'</code>.</p>
+
+<h2>From other machines</h2>
+<p>A server listens on <code>127.0.0.1</code> unless told otherwise, and then needs no firewall rule. To serve other machines, start it with <code>--host 0.0.0.0</code> (or one address), a token of at least 16 bytes, and TLS whenever the network is not your own. Then allow the port through Windows Firewall, from an administrator's PowerShell, before the server's first start on that address. For port 7171, on private networks only:</p>
+<pre class="code">New-NetFirewallRule -DisplayName "MV Mini server" -Direction Inbound -Protocol TCP -LocalPort 7171 -Program "C:\path\to\win-mvmini-<!--VERSION-->\bin\mvmini-server.exe" -Profile Private -Action Allow</pre>
+<p>The rule works only while Windows counts the network as private. <code>Get-NetConnectionProfile</code> shows which it is, and the network's page in Settings changes it. Adding <code>-RemoteAddress</code> with the clients' addresses narrows the rule to them.</p>
+<p>Without such a rule, the first time the server listens on a network address, Windows asks whether to allow it. While it asks, it has already made a rule that blocks the program. "Allow" turns that into a rule that admits every computer on that kind of network, on every port the program opens, TCP and UDP. "Cancel" leaves it blocking, and a block rule wins over an allow rule, so the rule above would then not work. The rules the question makes are named <code>mvmini-server.exe</code>: find them among the inbound rules of Windows Defender Firewall with Advanced Security (<code>wf.msc</code>), and delete or narrow them.</p>
+<p>Nothing in MV Mini opens a port in the firewall for you. Chapter 11's nginx setups are for Linux.</p>
+
+<h2>File names and moving folders</h2>
+<ul>
+<li>NTFS does not tell <code>BOOKS</code> from <code>Books</code>, and it keeps names such as <code>CON</code> and <code>NUL</code> for devices. <code>CreateFile</code> refuses both on both systems (chapter 5).</li>
+<li>A folder made by an older MV Mini on Linux may still hold two files whose names differ only in case. Windows refuses to open such a folder, and the message names the two files. Give one of them another name on Linux first. MV Mini has no call that renames a file, so copy it under a new name in a short program on Linux, checking each status, then make its indexes again and delete the old file:
+<pre class="code">Db.CreateFile('BOOKS2');
+Db.SelectAll('Books', Ids);
+for I := 1 to DCount(Ids, FM) do
+begin
+  Db.Read('Books', Extract(Ids, I), Rec);
+  Db.Write('BOOKS2', Extract(Ids, I), Rec);
+end;
+Db.CopyDictionary('Books', 'BOOKS2');
+Db.DeleteFile('Books');</pre>
+Don't use <code>mvcsv</code> for this: CSV does not keep every record exactly (subvalues, spaces at the ends of a cell, empty fields at the end).</li>
+<li>A backup that a server makes in its <code>--backup-dir</code> cannot be named for a device or end in a dot.</li>
+<li>To move a database between Linux and Windows, stop the server (or close the embedded program) and copy the folder. Nothing in it needs converting. On Windows, put it under your own user folder, or make it yours alone with icacls, as shown above.</li>
+<li>Long paths, over 260 characters, work for data folders, token files and backup folders, even when long paths are turned off in Windows. A Lua script folder is the exception: Lua opens its scripts itself, so keep that path short and in ASCII.</li>
+</ul>
+
+<h2>Text</h2>
+<p>Text is UTF-8, as on Linux. MV Mini's programs take UTF-8 arguments and paths, and while one runs, its console shows UTF-8: <code>hello.exe</code> prints its Japanese greeting. Records are stored byte for byte as on Linux, so a record written on one system reads the same on the other.</p>
+
+<h2>Clients</h2>
+<ul>
+<li><b>Python.</b> <code>clients\python\mvmini.py</code> works as in chapter 15. <code>open_folder</code> runs the engine through <code>libmvmini.dll</code>, found in <code>bin\</code> or named by <code>MVMINI_LIB</code>. The example programs run as <code>python clients\python\programs\hello.py .\data</code>.</li>
+<li><b>C.</b> The library is <code>bin\libmvmini.dll</code>, with the same functions as in appendix C. <code>.\build.ps1 test</code> builds and runs <code>test_libmvmini.c</code> with MSYS2's gcc.</li>
+<li>The Pascal, Python and C clients are tested on Windows; the Lua and tiko clients are not.</li>
+</ul>
+
+<!-- ================================================================== 18 -->
+<h1 id="ch18"><span class="num">18</span>Reference</h1>
 
 <h2>TMvDatabase (unit MvMini) and TMvEmbeddedDb (unit MvEmbedded)</h2>
 <table>
@@ -1207,6 +1331,7 @@ body:   count(4)  { op(1)  fileLen(4) file  idLen(4) id  recLen(4) rec } × coun
 <p>The functions:</p>
 <pre class="code"><!--INCLUDE libmvmini/libmvmini.h /A session on an open folder/../#ifdef __cplusplus/--></pre>
 <p><code>libmvmini/test_libmvmini.c</code> is a complete C program using it, threads included; <code>./build.sh test</code> builds and runs it when a C compiler is installed.</p>
+<div class="windows"><b>On Windows.</b> The library is <code>bin\libmvmini.dll</code>. <code>.\build.ps1 test</code> builds the test with MSYS2's gcc and runs it.</div>
 
 </body>
 </html>

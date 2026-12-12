@@ -41,7 +41,7 @@ interface
 uses SysUtils, MvTls;
 
 const
-  MVMINI_VERSION = '0.2.0';      { the MV Mini release: the one place it is set }
+  MVMINI_VERSION = '0.2.1';      { the MV Mini release: the one place it is set }
   CLIENT_VERSION = MVMINI_VERSION;
   PROTOCOL = 2;                  { the wire protocol it speaks }
   MIN_PROTOCOL = 1;              { the oldest server protocol it works with }
@@ -358,7 +358,11 @@ function UnpackList(const S: string; out Items: TStringArray): Boolean;
 
 implementation
 
+{$IFDEF UNIX}
 uses BaseUnix, Unix, UnixType, Sockets, NetDB;
+{$ELSE}
+uses Windows, WinSock2, Sockets, ctypes;
+{$ENDIF}
 
 { ------------------------------------------------------------------ small helpers }
 
@@ -1292,6 +1296,7 @@ type
     tm_zone: PChar;
   end;
 
+{$IFDEF UNIX}
 function c_time(T: Pointer): Int64; cdecl; external 'c' name 'time';
 function c_localtime_r(const T: PInt64; Res: Pointer): Pointer; cdecl; external 'c' name 'localtime_r';
 procedure c_tzset; cdecl; external 'c' name 'tzset';
@@ -1305,6 +1310,24 @@ begin
   c_tzset;                                    { localtime_r alone need not look at TZ again }
   c_localtime_r(@T, @Tm);
 end;
+{$ELSE}
+{ Windows: the system's own time zone (the TZ variable is not consulted), daylight saving
+  followed while the program runs, as GetLocalTime gives it at each call }
+procedure LocalNow(out Tm: TCTm);
+var
+  T: SYSTEMTIME;
+begin
+  FillChar(Tm, SizeOf(Tm), 0);
+  GetLocalTime(T);
+  Tm.tm_year := T.wYear - 1900;
+  Tm.tm_mon := T.wMonth - 1;
+  Tm.tm_mday := T.wDay;
+  Tm.tm_hour := T.wHour;
+  Tm.tm_min := T.wMinute;
+  Tm.tm_sec := T.wSecond;
+  Tm.tm_wday := T.wDayOfWeek;
+end;
+{$ENDIF}
 
 function Today: LongInt;
 var
@@ -1581,8 +1604,12 @@ begin
       K := FTls.Send(P, N)
     else
     begin
+{$IFDEF UNIX}
       K := fpSend(FSock, P, N, MSG_NOSIGNAL_);
       if (K < 0) and (fpgeterrno = ESysEINTR) then Continue;
+{$ELSE}
+      K := fpSend(FSock, P, N, 0);              { Windows raises no SIGPIPE }
+{$ENDIF}
     end;
     if K <= 0 then Exit(False);
     Inc(P, K);
@@ -1602,7 +1629,9 @@ begin
     else
     begin
       K := fpRecv(FSock, P, N, 0);
+{$IFDEF UNIX}
       if (K < 0) and (fpgeterrno = ESysEINTR) then Continue;
+{$ENDIF}
     end;
     if K <= 0 then Exit(False);
     Inc(P, K);
@@ -1712,7 +1741,20 @@ end;
 { a connected socket, or -1 with Why }
 var
   ResolveLock: TRTLCriticalSection;
+{$IFDEF WINDOWS}
+  ConsoleCpWas: UINT = 0;                        { the console's output code page at start }
 
+{ Ctrl+C, Ctrl+Break or a closed window ends a program without its finalization: put the code page
+  back first.  Called only when every handler set later (the server's) has passed the event on,
+  so it is the program's end; FALSE passes it on to Windows' own handler, which ends it }
+function RestoreConsoleCp(Event: DWORD): LongBool; stdcall;
+begin
+  if ConsoleCpWas <> 0 then SetConsoleOutputCP(ConsoleCpWas);
+  Result := False;
+end;
+{$ENDIF}
+
+{$IFDEF UNIX}
 function OpenSocket(const Host: string; Port, TimeoutMs: LongInt; out Why: string): LongInt;
 var
   Un: TUnixSockAddr;
@@ -1845,6 +1887,138 @@ begin
   fpSetSockOpt(Fd, SOL_SOCKET, SO_SNDTIMEO, @Tv, SizeOf(Tv));
 end;
 
+{$ELSE}
+function OpenSocket(const Host: string; Port, TimeoutMs: LongInt; out Why: string): LongInt;
+var
+  A4: TInetSockAddr;
+  A6: TInetSockAddr6;
+  He: PHostEnt;
+  Addr: Pointer;
+  AddrLen: TSockLen;
+  Fam, R, Err: LongInt;
+  ErrLen: TSockLen;
+  WSet, ESet: TFDSet;
+  Tv: TTimeVal;
+  NB: u_long;
+begin
+  Result := -1;
+  Why := '';
+  if LowerCase(Copy(Host, 1, 5)) = 'unix:' then
+  begin
+    Why := 'unix: sockets are not available on Windows: connect over TCP (127.0.0.1:PORT) with a token';
+    Exit;
+  end
+  else if Pos(':', Host) > 0 then
+  begin
+    FillChar(A6, SizeOf(A6), 0);
+    A6.sin6_family := AF_INET6;
+    A6.sin6_port := htons(Port);
+    A6.sin6_addr := StrToHostAddr6(Host);
+    Fam := AF_INET6;
+    Addr := @A6;
+    AddrLen := SizeOf(A6);
+  end
+  else
+  begin
+    FillChar(A4, SizeOf(A4), 0);
+    A4.sin_family := AF_INET;
+    A4.sin_port := htons(Port);
+    A4.sin_addr := StrToNetAddr(Host);
+    if (A4.sin_addr.s_addr = 0) and (Host <> '0.0.0.0') then
+    begin
+      EnterCriticalSection(ResolveLock);
+      try
+        He := gethostbyname(PChar(Host));
+        if (He <> nil) and (He^.h_addrtype = AF_INET) and (He^.h_addr_list <> nil) and
+           (He^.h_addr_list[0] <> nil) then
+          Move(He^.h_addr_list[0]^, A4.sin_addr, 4)  { in network order }
+        else
+          He := nil;
+      finally
+        LeaveCriticalSection(ResolveLock);
+      end;
+      if He = nil then
+      begin
+        Why := 'cannot find the host ' + Host;
+        Exit;
+      end;
+    end;
+    Fam := AF_INET;
+    Addr := @A4;
+    AddrLen := SizeOf(A4);
+  end;
+  Result := fpSocket(Fam, SOCK_STREAM, 0);
+  if Result < 0 then
+  begin
+    Result := -1;
+    Why := SysMessage(socketerror);
+    Exit;
+  end;
+  { connect within TimeoutMs: non-blocking, then wait for it to be writable (or to fail) }
+  NB := 1;
+  ioctlsocket(TSocket(Result), LongInt(FIONBIO), NB);
+  R := fpConnect(Result, Addr, AddrLen);
+  if R < 0 then
+  begin
+    Err := socketerror;
+    if Err = WSAEWOULDBLOCK then
+    begin
+      FD_ZERO(WSet);
+      FD_SET(TSocket(Result), WSet);
+      FD_ZERO(ESet);
+      FD_SET(TSocket(Result), ESet);
+      if TimeoutMs <= 0 then TimeoutMs := 5000;
+      Tv.tv_sec := TimeoutMs div 1000;
+      Tv.tv_usec := (TimeoutMs mod 1000) * 1000;
+      R := select(0, nil, @WSet, @ESet, @Tv);
+      if R = 0 then
+        Err := WSAETIMEDOUT
+      else if R < 0 then
+        Err := socketerror
+      else
+      begin
+        Err := 0;
+        ErrLen := SizeOf(Err);
+        fpGetSockOpt(Result, SOL_SOCKET, SO_ERROR, @Err, @ErrLen);
+      end;
+    end;
+    if Err <> 0 then
+    begin
+      Why := SysMessage(Err);
+      CloseSocket(Result);
+      Result := -1;
+      Exit;
+    end;
+  end;
+  NB := 0;
+  ioctlsocket(TSocket(Result), LongInt(FIONBIO), NB);
+end;
+
+procedure TuneTcp(Fd: LongInt);
+var
+  One, Idle, Intvl, Cnt: DWORD;
+begin
+  One := 1; Idle := 60; Intvl := 10; Cnt := 3;
+  fpSetSockOpt(Fd, IPPROTO_TCP, 1 { TCP_NODELAY }, @One, SizeOf(One));
+  fpSetSockOpt(Fd, SOL_SOCKET, SO_KEEPALIVE, @One, SizeOf(One));
+  { Windows 10 1709+: TCP_KEEPALIVE (the idle time) 3, TCP_KEEPCNT 16, TCP_KEEPINTVL 17 }
+  fpSetSockOpt(Fd, IPPROTO_TCP, 3, @Idle, SizeOf(Idle));
+  fpSetSockOpt(Fd, IPPROTO_TCP, 17, @Intvl, SizeOf(Intvl));
+  fpSetSockOpt(Fd, IPPROTO_TCP, 16, @Cnt, SizeOf(Cnt));
+end;
+
+{ Windows takes the time in milliseconds, as a DWORD (0: none) }
+procedure SetRecvTimeout(Fd, Ms: LongInt);
+var
+  T: DWORD;
+begin
+  T := Ms;
+  fpSetSockOpt(Fd, SOL_SOCKET, SO_RCVTIMEO, @T, SizeOf(T));
+  fpSetSockOpt(Fd, SOL_SOCKET, SO_SNDTIMEO, @T, SizeOf(T));
+end;
+
+{$ENDIF}
+
 function TMvDatabase.Connect(const Host: string; Port: LongInt; const Token: string; TimeoutMs: LongInt): LongInt;
 var
   Why, Name, M: string;
@@ -1946,9 +2120,9 @@ var
   W: string;
 begin
   W := Where;
-  if W = '' then W := GetEnvironmentVariable('MVMINI_WHERE');
+  if W = '' then W := SysUtils.GetEnvironmentVariable('MVMINI_WHERE');
   if W = '' then W := '127.0.0.1:7171';
-  Result := ConnectTo(W, GetEnvironmentVariable('MVMINI_TOKEN'), GetEnvironmentVariable('MVMINI_TLS_CA'));
+  Result := ConnectTo(W, SysUtils.GetEnvironmentVariable('MVMINI_TOKEN'), SysUtils.GetEnvironmentVariable('MVMINI_TLS_CA'));
 end;
 
 function TMvDatabase.Reconnect: LongInt;
@@ -2944,7 +3118,24 @@ initialization
   InitCriticalSection(ResolveLock);
   { a program ignores SIGPIPE; a library (libmvmini.so) leaves the host's choice alone, since it
     uses no socket }
+{$IFDEF UNIX}
   if not IsLibrary then fpSignal(SIGPIPE, SignalHandler(SIG_IGN));
+{$ELSE}
+  { Windows: a program writes UTF-8, as on Linux, so its console shows UTF-8 while it runs (put
+    back as it was when it ends); a library leaves the host's console alone }
+  if not IsLibrary then
+  begin
+    ConsoleCpWas := GetConsoleOutputCP;
+    if ConsoleCpWas <> 0 then
+    begin
+      SetConsoleOutputCP(CP_UTF8);
+      SetConsoleCtrlHandler(@RestoreConsoleCp, True);
+    end;
+  end;
+{$ENDIF}
 finalization
+{$IFDEF WINDOWS}
+  if (not IsLibrary) and (ConsoleCpWas <> 0) then SetConsoleOutputCP(ConsoleCpWas);
+{$ENDIF}
   DoneCriticalSection(ResolveLock);
 end.

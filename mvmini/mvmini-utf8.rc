@@ -1,0 +1,3 @@
+/* Windows: the manifest that makes a program UTF-8 (mvmini-utf8.manifest); a program takes it
+   with {$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF} */
+1 24 "mvmini-utf8.manifest"

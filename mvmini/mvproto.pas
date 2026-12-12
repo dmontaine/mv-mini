@@ -309,6 +309,7 @@ type
     Cond: array[0..15] of Int64;             { pthread_cond_t: 48 bytes }
   end;
 
+{$IFDEF UNIX}
 function c_clock_gettime(Clk: LongInt; Tp: Pointer): LongInt; cdecl; external 'c' name 'clock_gettime';
 function c_pthread_condattr_init(A: Pointer): LongInt; cdecl; external 'c' name 'pthread_condattr_init';
 function c_pthread_condattr_setclock(A: Pointer; Clk: LongInt): LongInt; cdecl; external 'c' name 'pthread_condattr_setclock';
@@ -316,6 +317,63 @@ function c_pthread_condattr_destroy(A: Pointer): LongInt; cdecl; external 'c' na
 function c_pthread_cond_init(C, A: Pointer): LongInt; cdecl; external 'c' name 'pthread_cond_init';
 function c_pthread_cond_timedwait(C, M, T: Pointer): LongInt; cdecl; external 'c' name 'pthread_cond_timedwait';
 function c_pthread_cond_broadcast(C: Pointer): LongInt; cdecl; external 'c' name 'pthread_cond_broadcast';
+{$ELSE}
+{ Windows: a condition variable that sleeps on the engine's critical section (FPC's
+  TRTLCriticalSection is Win32's CRITICAL_SECTION), and the monotonic clock as GetTickCount64 }
+procedure InitializeConditionVariable(C: Pointer); stdcall; external 'kernel32';
+function SleepConditionVariableCS(C, CS: Pointer; Ms: LongWord): LongBool; stdcall; external 'kernel32';
+procedure WakeAllConditionVariable(C: Pointer); stdcall; external 'kernel32';
+
+function c_clock_gettime(Clk: LongInt; Tp: Pointer): LongInt;
+var
+  T: QWord;
+begin
+  T := GetTickCount64;
+  TTimeSpec_(Tp^).tv_sec := T div 1000;
+  TTimeSpec_(Tp^).tv_nsec := (T mod 1000) * 1000000;
+  Result := 0;
+end;
+
+function c_pthread_condattr_init(A: Pointer): LongInt;
+begin
+  Result := 0;
+end;
+
+function c_pthread_condattr_setclock(A: Pointer; Clk: LongInt): LongInt;
+begin
+  Result := 0;
+end;
+
+function c_pthread_condattr_destroy(A: Pointer): LongInt;
+begin
+  Result := 0;
+end;
+
+function c_pthread_cond_init(C, A: Pointer): LongInt;
+begin
+  InitializeConditionVariable(C);
+  Result := 0;
+end;
+
+{ until the absolute time T on c_clock_gettime's clock }
+function c_pthread_cond_timedwait(C, M, T: Pointer): LongInt;
+var
+  Until_, Now_: Int64;
+  Ms: LongWord;
+begin
+  Until_ := TTimeSpec_(T^).tv_sec * 1000 + TTimeSpec_(T^).tv_nsec div 1000000;
+  Now_ := Int64(GetTickCount64);
+  if Until_ <= Now_ then Ms := 0 else Ms := Until_ - Now_;
+  SleepConditionVariableCS(C, M, Ms);
+  Result := 0;
+end;
+
+function c_pthread_cond_broadcast(C: Pointer): LongInt;
+begin
+  WakeAllConditionVariable(C);
+  Result := 0;
+end;
+{$ENDIF}
 
 threadvar
   InExtension: LongInt;                      { extension commands running on this thread }
@@ -793,6 +851,18 @@ begin
       Msg := 'a backup through the service is a plain folder name, made inside the server''s backup folder';
       Exit(MV_BAD_NAME);
     end;
+{$IFDEF WINDOWS}
+    if MvEngine.IsDeviceName(Args[1]) then
+    begin
+      Msg := Args[1] + ' is a Windows device name, not a folder name';
+      Exit(MV_BAD_NAME);
+    end;
+    if Args[1][Length(Args[1])] = '.' then
+    begin
+      Msg := 'on Windows a folder name may not end in a dot (' + Args[1] + ' would be made without it)';
+      Exit(MV_BAD_NAME);
+    end;
+{$ENDIF}
     Args[1] := BackupRoot + '/' + Args[1];
   end;
   if IsAuditWrite(E, Cmd, Args, Admin) then

@@ -4,7 +4,9 @@
   FPC 3.2.2's own openssl unit looks for OpenSSL 1.x only, so this unit binds the dozen
   functions a client needs itself.  The server's certificate is checked against the system's
   roots (and a PEM file of extra roots, when given), and its name against the host the
-  program connected to (or the name it gave). }
+  program connected to (or the name it gave).  On Windows the system's roots are the
+  certificates in Windows' own trusted root store ("ROOT"), read through crypt32: OpenSSL's
+  default place for them does not exist there. }
 unit MvTls;
 
 {$mode objfpc}{$H+}
@@ -29,7 +31,7 @@ function TlsAvailable: string;
 
 implementation
 
-uses SysUtils, DynLibs;
+uses SysUtils, DynLibs{$IFDEF WINDOWS}, MvOs{$ENDIF};
 
 type
   TFnP = function: Pointer; cdecl;
@@ -48,6 +50,9 @@ type
   TFnVerifyStr = function(Code: PtrInt): PChar; cdecl;
   TFnErrGet = function: QWord; cdecl;
   TFnErrStr = procedure(E: QWord; Buf: PChar; Len: PtrUInt); cdecl;
+  TFnD2i = function(Out_: Pointer; In_: PPointer; Len: LongInt): Pointer; cdecl;
+  TFnAddCert = function(Store, X: Pointer): LongInt; cdecl;
+  TFnV = procedure; cdecl;
 
 var
   LoadLock: TRTLCriticalSection;        { the first TLS connection of several threads at once }
@@ -78,6 +83,13 @@ var
   X509_verify_cert_error_string: TFnVerifyStr;
   ERR_get_error: TFnErrGet;
   ERR_error_string_n: TFnErrStr;
+{$IFDEF WINDOWS}
+  SSL_CTX_get_cert_store: TFnPP;
+  d2i_X509: TFnD2i;
+  X509_STORE_add_cert: TFnAddCert;
+  X509_free: TFnVP;
+  ERR_clear_error: TFnV;
+{$ENDIF}
 
 const
   SSL_VERIFY_PEER = 1;
@@ -108,6 +120,16 @@ function LoadLibraries: Boolean;
 begin
   if Loaded then Exit(LoadProblem = '');
   Loaded := True;
+{$IFDEF WINDOWS}
+  { OpenSSL 3's DLLs from the program's own folder, by full path: never the search path }
+  hCrypto := TLibHandle(LoadOwnDll('libcrypto-3-x64.dll'));
+  hSsl := TLibHandle(LoadOwnDll('libssl-3-x64.dll'));
+  if (hSsl = NilHandle) or (hCrypto = NilHandle) then
+  begin
+    LoadProblem := 'TLS needs OpenSSL 3: libssl-3-x64.dll and libcrypto-3-x64.dll in ' + OwnFolder;
+    Exit(False);
+  end;
+{$ELSE}
   hCrypto := LoadLibrary('libcrypto.so.3');
   hSsl := LoadLibrary('libssl.so.3');
   if (hSsl = NilHandle) or (hCrypto = NilHandle) then
@@ -115,6 +137,7 @@ begin
     LoadProblem := 'TLS needs OpenSSL 3 (libssl.so.3; Debian: sudo apt install libssl3)';
     Exit(False);
   end;
+{$ENDIF}
   Pointer(OPENSSL_init_ssl) := Sym(hSsl, 'OPENSSL_init_ssl');
   Pointer(TLS_client_method) := Sym(hSsl, 'TLS_client_method');
   Pointer(SSL_CTX_new) := Sym(hSsl, 'SSL_CTX_new');
@@ -139,6 +162,13 @@ begin
   Pointer(X509_verify_cert_error_string) := Sym(hCrypto, 'X509_verify_cert_error_string');
   Pointer(ERR_get_error) := Sym(hCrypto, 'ERR_get_error');
   Pointer(ERR_error_string_n) := Sym(hCrypto, 'ERR_error_string_n');
+{$IFDEF WINDOWS}
+  Pointer(SSL_CTX_get_cert_store) := Sym(hSsl, 'SSL_CTX_get_cert_store');
+  Pointer(d2i_X509) := Sym(hCrypto, 'd2i_X509');
+  Pointer(X509_STORE_add_cert) := Sym(hCrypto, 'X509_STORE_add_cert');
+  Pointer(X509_free) := Sym(hCrypto, 'X509_free');
+  Pointer(ERR_clear_error) := Sym(hCrypto, 'ERR_clear_error');
+{$ENDIF}
   if LoadProblem = '' then OPENSSL_init_ssl(0, nil);
   Result := LoadProblem = '';
 end;
@@ -148,6 +178,53 @@ begin
   Load;
   Result := LoadProblem;
 end;
+
+{$IFDEF WINDOWS}
+type
+  TCertContext = record                  { CERT_CONTEXT }
+    dwCertEncodingType: DWord;
+    pbCertEncoded: Pointer;
+    cbCertEncoded: DWord;
+    pCertInfo: Pointer;
+    hCertStore: Pointer;
+  end;
+  PCertContext = ^TCertContext;
+
+function CertOpenSystemStoreW(Prov: PtrUInt; Name: PWideChar): Pointer; stdcall; external 'crypt32';
+function CertEnumCertificatesInStore(Store: Pointer; Prev: PCertContext): PCertContext; stdcall; external 'crypt32';
+function CertCloseStore(Store: Pointer; Flags: DWord): LongBool; stdcall; external 'crypt32';
+
+const
+  X509_ASN_ENCODING = 1;
+
+{ Windows' trusted roots (the user's view of the ROOT store, which holds the machine's too) into
+  the context's store; the number added }
+function AddWindowsRoots(Ctx: Pointer): LongInt;
+var
+  Store, X, P: Pointer;
+  C: PCertContext;
+begin
+  Result := 0;
+  Store := CertOpenSystemStoreW(0, 'ROOT');
+  if Store = nil then Exit;
+  try
+    C := nil;
+    repeat
+      C := CertEnumCertificatesInStore(Store, C);   { frees the one before }
+      if C = nil then Break;
+      if (C^.dwCertEncodingType and X509_ASN_ENCODING) = 0 then Continue;
+      P := C^.pbCertEncoded;
+      X := d2i_X509(nil, @P, LongInt(C^.cbCertEncoded));
+      if X = nil then Continue;
+      if X509_STORE_add_cert(SSL_CTX_get_cert_store(Ctx), X) = 1 then Inc(Result);
+      X509_free(X);
+    until False;
+  finally
+    CertCloseStore(Store, 0);
+  end;
+  ERR_clear_error();                     { a root OpenSSL cannot read is left out, not an error }
+end;
+{$ENDIF}
 
 function IsIpAddress(const S: string): Boolean;
 var
@@ -189,6 +266,11 @@ begin
   if FCtx = nil then Exit('cannot make a TLS context: ' + LastSslError);
   SSL_CTX_ctrl(FCtx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, nil);
   SSL_CTX_set_default_verify_paths(FCtx);
+{$IFDEF WINDOWS}
+  { as on Linux, the file's roots are extra ones: the system's count too }
+  if (AddWindowsRoots(FCtx) = 0) and (CaFile = '') then
+    Exit('cannot read Windows'' trusted root certificates');
+{$ENDIF}
   if CaFile <> '' then
     if SSL_CTX_load_verify_locations(FCtx, PChar(CaFile), nil) <> 1 then
       Exit('cannot read the trusted certificates in ' + CaFile);

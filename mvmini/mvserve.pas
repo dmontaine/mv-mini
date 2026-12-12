@@ -82,6 +82,7 @@ procedure Say(const S: string);
 
 implementation
 
+{$IFDEF UNIX}
 uses BaseUnix, Unix, UnixType, Sockets, Classes, MvProto, MvTlsServer, MvExt;
 
 { ---------------------------------------------------------------- the C library }
@@ -123,6 +124,111 @@ const
   IPV6_V6ONLY_ = 26;
   SUN_PATH_MAX = 108;
 
+{$ELSE}
+uses MvOs, ctypes, Sockets, Classes, MvProto, MvTlsServer, MvExt;
+
+{ ---------------------------------------------------------------- Win32 and Winsock }
+
+{ Windows: the names the Linux code below uses, for sockets.  In this unit every descriptor is a
+  socket, so fpClose is closesocket and fpgeterrno is the thread's Winsock error (as Linux's
+  errno number, from MvOs).  Sockets are made not inheritable.  Declared here rather than taken
+  from the Windows and WinSock2 units, whose names would hide Sockets' own. }
+type
+  TPollFd = record
+    fd: PtrUInt;                                 { a SOCKET }
+    events: SmallInt;
+    revents: SmallInt;
+  end;
+  PPollFd = ^TPollFd;
+
+const
+  POLLIN = $0300;                                { POLLRDNORM or POLLRDBAND }
+  HANDLE_FLAG_INHERIT = 1;
+  FIONBIO_ = LongInt($8004667E);
+  BCRYPT_USE_SYSTEM_PREFERRED_RNG = 2;
+  CTRL_C_EVENT_ = 0;
+  CTRL_BREAK_EVENT_ = 1;
+  CTRL_CLOSE_EVENT_ = 2;
+  CTRL_LOGOFF_EVENT_ = 5;
+  CTRL_SHUTDOWN_EVENT_ = 6;
+
+function WSAPoll(Fds: PPollFd; N: LongWord; Timeout: LongInt): LongInt; stdcall; external 'ws2_32';
+function w_accept(S: PtrUInt; Addr: Pointer; AddrLen: Pointer): PtrUInt; stdcall; external 'ws2_32' name 'accept';
+function w_closesocket(S: PtrUInt): LongInt; stdcall; external 'ws2_32' name 'closesocket';
+function w_ioctlsocket(S: PtrUInt; Cmd: LongInt; var Arg: LongWord): LongInt; stdcall; external 'ws2_32' name 'ioctlsocket';
+function c_inet_pton(Af: LongInt; Src: PChar; Dst: Pointer): LongInt; stdcall; external 'ws2_32' name 'inet_pton';
+function c_inet_ntop(Af: LongInt; Src: Pointer; Dst: PChar; Size: PtrUInt): PChar; stdcall; external 'ws2_32' name 'inet_ntop';
+function SetHandleInformation(H: PtrUInt; Mask, Flags: LongWord): LongBool; stdcall; external 'kernel32';
+procedure GetCurrentThreadStackLimits(Low, High: PPtrUInt); stdcall; external 'kernel32';
+function SetConsoleCtrlHandler(Handler: Pointer; Add: LongBool): LongBool; stdcall; external 'kernel32';
+function BCryptGenRandom(Alg: Pointer; Buf: PByte; N: LongWord; Flags: LongWord): LongInt; stdcall; external 'bcrypt';
+
+const
+  SOCK_CLOEXEC_ = 0;                             { see NoInherit }
+  MSG_NOSIGNAL_ = 0;                             { Windows raises no SIGPIPE }
+  TCP_NODELAY_ = 1;
+  TCP_KEEPIDLE_ = 3;                             { TCP_KEEPALIVE: the idle time, seconds }
+  TCP_KEEPINTVL_ = 17;
+  TCP_KEEPCNT_ = 16;
+  IPV6_V6ONLY_ = 27;
+  IPPROTO_IPV6 = 41;
+  SUN_PATH_MAX = 108;
+  UNIX_ON_WINDOWS = 'unix: sockets are not available on Windows: serve on TCP (127.0.0.1 and a port) with a token';
+
+threadvar
+  AcceptErr: cint;
+
+function fpgeterrno: LongInt;
+begin
+  Result := SockErrno;
+end;
+
+function fpClose(Fd: cint): cint;
+begin
+  Result := w_closesocket(PtrUInt(Fd));
+end;
+
+function CancelIoEx(H: PtrUInt; Ov: Pointer): LongBool; stdcall; external 'kernel32';
+
+{ shutdown, then the I/O pending on the socket cancelled: on Windows shutdown alone does not wake
+  a thread blocked in recv (tried: it stays blocked), which the stop and ShutSlowHellos count on }
+function fpShutdown(Fd: cint; How: cint): cint;
+begin
+  Result := Sockets.fpShutdown(Fd, How);
+  CancelIoEx(PtrUInt(Fd), nil);
+end;
+
+function fpPoll(Fds: PPollFd; N: LongWord; Timeout: LongInt): LongInt;
+begin
+  Result := WSAPoll(Fds, N, Timeout);
+end;
+
+procedure NoInherit(Fd: cint);
+begin
+  SetHandleInformation(PtrUInt(Fd), HANDLE_FLAG_INHERIT, 0);
+end;
+
+function c_accept4(Fd: cint; Addr: Pointer; AddrLen: Pointer; Flags: cint): cint;
+var
+  S: PtrUInt;
+begin
+  S := w_accept(PtrUInt(Fd), Addr, AddrLen);
+  if S = PtrUInt(not PtrUInt(0)) then
+  begin
+    AcceptErr := SockErrno;
+    Exit(-1);
+  end;
+  NoInherit(cint(S));
+  Result := cint(S);
+end;
+
+function c_errno_location: pcint;
+begin
+  Result := @AcceptErr;
+end;
+
+{$ENDIF}
+
 { ---------------------------------------------------------------- small things }
 
 var
@@ -146,6 +252,7 @@ begin
   InterLockedIncrement(StopGen);
 end;
 
+{$IFDEF UNIX}
 procedure OnStopSignal(Sig: cint); cdecl;
 begin
   Interrupted := 1;
@@ -163,6 +270,31 @@ begin
   fpSigAction(SIGHUP, @Act, nil);
   fpSigAction(SIGQUIT, @Act, nil);           { a clean stop too, never a dump mid-write }
 end;
+{$ELSE}
+var
+  ServesLeft: LongInt = 0;               { Serves still running: a closing console waits for them }
+
+{ Ctrl+C, Ctrl+Break, closing the console window, logging off and shutting down ask for a clean
+  stop, as SIGINT and SIGTERM do on Linux.  For the last three Windows ends the process when the
+  handler returns, so it waits (up to about 4.5 s, inside Windows' 5 s) for Serve to close. }
+function OnConsoleCtrl(CtrlType: LongWord): LongBool; stdcall;
+var
+  Until_: QWord;
+begin
+  Interrupted := 1;
+  if (CtrlType = CTRL_CLOSE_EVENT_) or (CtrlType = CTRL_LOGOFF_EVENT_) or (CtrlType = CTRL_SHUTDOWN_EVENT_) then
+  begin
+    Until_ := GetTickCount64 + 4500;
+    while (ServesLeft > 0) and (GetTickCount64 < Until_) do Sleep(50);
+  end;
+  Result := True;
+end;
+
+procedure CatchInterrupt;
+begin
+  SetConsoleCtrlHandler(@OnConsoleCtrl, True);
+end;
+{$ENDIF}
 
 function NewToken: string;
 var
@@ -172,6 +304,7 @@ var
   I: LongInt;
 begin
   Result := '';
+{$IFDEF UNIX}
   Fd := fpOpen('/dev/urandom', O_RDONLY or &2000000);
   if Fd < 0 then Exit;
   Got := 0;
@@ -184,6 +317,11 @@ begin
   end;
   fpClose(Fd);
   if Got < 16 then Exit;
+{$ELSE}
+  { the system's own generator, with no weaker fallback: none at all if it fails }
+  Fd := 0; K := 0; Got := 0;
+  if BCryptGenRandom(nil, @B[0], 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG) <> 0 then Exit;
+{$ENDIF}
   for I := 0 to 15 do Result := Result + LowerCase(IntToHex(B[I], 2));
 end;
 
@@ -202,6 +340,7 @@ begin
   Result := Diff = 0;
 end;
 
+{$IFDEF UNIX}
 function ThreadStack: Int64;
 var
   Attr: array[0..15] of QWord;             { pthread_attr_t is 56 bytes on Linux x86-64 }
@@ -215,6 +354,17 @@ begin
   if R <> 0 then Exit(-1);
   Result := Int64(Sz);
 end;
+{$ELSE}
+function ThreadStack: Int64;
+var
+  Lo, Hi: PtrUInt;
+begin
+  Lo := 0; Hi := 0;
+  GetCurrentThreadStackLimits(@Lo, @Hi);
+  if Hi <= Lo then Exit(-1);
+  Result := Int64(Hi - Lo);
+end;
+{$ENDIF}
 
 function TlsStackProblem: string;
 var
@@ -262,6 +412,7 @@ begin
   Result := fpSetSockOpt(Fd, Level, Opt, @V, SizeOf(V));
 end;
 
+{$IFDEF UNIX}
 procedure SetRecvTimeout(Fd: cint; Ms: LongInt);
 var
   Tv: TTimeVal;
@@ -270,6 +421,16 @@ begin
   Tv.tv_usec := (Ms mod 1000) * 1000;
   fpSetSockOpt(Fd, SOL_SOCKET, SO_RCVTIMEO, @Tv, SizeOf(Tv));
 end;
+{$ELSE}
+{ Windows takes milliseconds, as a DWORD (0: none) }
+procedure SetRecvTimeout(Fd: cint; Ms: LongInt);
+var
+  T: LongWord;
+begin
+  T := Ms;
+  fpSetSockOpt(Fd, SOL_SOCKET, SO_RCVTIMEO, @T, SizeOf(T));
+end;
+{$ENDIF}
 
 { Keepalive that notices a dead peer in about 90 s, not the system's default of over 2 hours. }
 procedure TuneKeepAlive(Fd: cint);
@@ -409,6 +570,14 @@ end;
   server's own user, root, and the users and groups in Allow ('uid:N' and 'gid:N', commas
   between) may use it; anyone else is refused at the HELLO.  Called from the accept loop only
   (getpwuid is not thread-safe). }
+{$IFDEF WINDOWS}
+{ no Unix sockets on Windows (Serve refuses unix:), so no one is admitted this way }
+function PeerAllowed(Fd: cint; const Allow: string; var Who: string): Boolean;
+begin
+  Who := 'unix ?';
+  Result := False;
+end;
+{$ELSE}
 function PeerAllowed(Fd: cint; const Allow: string; var Who: string): Boolean;
 var
   Cred: TUcred;
@@ -441,6 +610,7 @@ begin
     if Pos(',gid:' + IntToStr(Groups[I]) + ',', A) > 0 then Exit(True);
   Result := False;
 end;
+{$ENDIF}
 
 { ---------------------------------------------------------------- a connection }
 
@@ -574,12 +744,27 @@ procedure DrainInput(Fd: cint);
 var
   Buf: array[0..4095] of Byte;
   K, N: LongInt;
+{$IFDEF WINDOWS}
+  NB: LongWord;
+{$ENDIF}
 begin
   N := 0;
+{$IFDEF WINDOWS}
+  { no MSG_DONTWAIT: the socket is made non-blocking for the while }
+  NB := 1;
+  w_ioctlsocket(PtrUInt(Fd), FIONBIO_, NB);
+  repeat
+    K := fpRecv(Fd, @Buf[0], SizeOf(Buf), 0);
+    Inc(N);
+  until (K <= 0) or (N >= 64);
+  NB := 0;
+  w_ioctlsocket(PtrUInt(Fd), FIONBIO_, NB);
+{$ELSE}
   repeat
     K := fpRecv(Fd, @Buf[0], SizeOf(Buf), MSG_DONTWAIT);
     Inc(N);
   until (K <= 0) or (N >= 64);
+{$ENDIF}
 end;
 
 { the session: the handshake, the HELLO, then every command until the connection ends }
@@ -882,7 +1067,14 @@ begin
     ErrMsg := NetMessage('Bind', Subj, NetWords(Err), Err);
     Exit(MV_NETWORK);
   end;
+{$IFDEF WINDOWS}
+  { SO_REUSEADDR would let another program take the port here: SO_EXCLUSIVEADDRUSE (and
+    Windows already lets a port be bound again at once after a server stops) }
+  NoInherit(Fd);
+  SetIntOpt(Fd, SOL_SOCKET, LongInt(not LongWord($0004)), 1);
+{$ELSE}
   SetIntOpt(Fd, SOL_SOCKET, SO_REUSEADDR, 1);
+{$ENDIF}
   if V6 then SetIntOpt(Fd, IPPROTO_IPV6, IPV6_V6ONLY_, 0);
   if (fpBind(Fd, Sa, SaLen) <> 0) or (fpListen(Fd, 128) <> 0) then
   begin
@@ -896,6 +1088,19 @@ begin
 end;
 
 { 1 when Path is a socket file, 0 when it is something else, -1 when there is nothing there }
+{$IFDEF WINDOWS}
+function IsSocketFile(const Path: string): LongInt;
+begin
+  Result := -1;
+end;
+
+function ListenUnix(const Path: string; out Fd: cint; var ErrMsg: string): LongInt;
+begin
+  Fd := -1;
+  ErrMsg := UNIX_ON_WINDOWS;
+  Result := MV_BAD_ARGUMENT;
+end;
+{$ELSE}
 function IsSocketFile(const Path: string): LongInt;
 var
   St: Stat;
@@ -963,6 +1168,7 @@ begin
   end;
   Result := MV_OK;
 end;
+{$ENDIF}
 
 { ---------------------------------------------------------------- Serve }
 
@@ -987,6 +1193,13 @@ var
   Starved: Boolean;
 begin
   UnixSock := LowerCase(Copy(Host, 1, 5)) = 'unix:';
+{$IFDEF WINDOWS}
+  if UnixSock then
+  begin
+    ErrMsg := UNIX_ON_WINDOWS;
+    Exit(MV_BAD_ARGUMENT);
+  end;
+{$ENDIF}
   { TLS: a certificate chain and its private key, PEM files, or neither }
   TlsSrv := nil;
   UseTls := (Length(TlsCert) > 0) or (Length(TlsKey) > 0);
@@ -1077,6 +1290,9 @@ begin
       Exit(St);
     end;
     CatchInterrupt;
+{$IFDEF WINDOWS}
+    InterLockedIncrement(ServesLeft);
+{$ENDIF}
     if UseTls then Say('mvmini-server ' + VERSION + ': serving ' + Folder + ' on ' + Where + ' with TLS')
     else Say('mvmini-server ' + VERSION + ': serving ' + Folder + ' on ' + Where);
     if (not UnixSock) and not IsLoopback(Host) then
@@ -1162,7 +1378,11 @@ begin
       Tid := TThreadID(0);
       if BeginThread(@ConnThread, Pointer(C), Tid, CONN_STACK) <> TThreadID(0) then
       begin
+{$IFDEF UNIX}
         c_pthread_detach(PtrUInt(Tid));
+{$ELSE}
+        CloseThread(Tid);                       { the thread runs on; only its handle goes }
+{$ENDIF}
         Continue;
       end;
       EnterCriticalSection(E.Mutex);
@@ -1196,6 +1416,9 @@ begin
       Sleep(20);
     until False;
     E.Close;
+{$IFDEF WINDOWS}
+    InterLockedDecrement(ServesLeft);
+{$ENDIF}
     ErrMsg := '';
     if E.LiveConns > 0 then
     begin

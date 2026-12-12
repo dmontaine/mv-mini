@@ -45,7 +45,7 @@ procedure LuaSessionEnded(E: TEngine; Sid: LongInt);
 
 implementation
 
-uses SysUtils, Classes, Math, DynLibs, BaseUnix, Generics.Collections, MvMini, MvProto, MvExt;
+uses SysUtils, Classes, Math, DynLibs, {$IFDEF UNIX}BaseUnix{$ELSE}MvOs{$ENDIF}, Generics.Collections, MvMini, MvProto, MvExt;
 
 { FPC 3.2.2's Generics.Collections specializes an abstract enumerator it never constructs
   (warning 4046): not this unit's, so not shown }
@@ -92,8 +92,14 @@ var
   luaL_openlibs: procedure(L: Pointer); cdecl;
   luaL_loadbufferx: function(L: Pointer; Buf: PAnsiChar; Sz: PtrUInt; Nm, Mode: PAnsiChar): LongInt; cdecl;
 
+{$IFDEF UNIX}
 function c_realloc(P: Pointer; N: PtrUInt): Pointer; cdecl; external 'c' name 'realloc';
 procedure c_free(P: Pointer); cdecl; external 'c' name 'free';
+{$ELSE}
+{ Lua's memory is ours to give (lua_newstate's allocator): any C heap will do }
+function c_realloc(P: Pointer; N: PtrUInt): Pointer; cdecl; external 'msvcrt' name 'realloc';
+procedure c_free(P: Pointer); cdecl; external 'msvcrt' name 'free';
+{$ENDIF}
 
 { lua_pcall and lua_call, the 5.4 macros }
 function lua_pcall(L: Pointer; NArgs, NRes, ErrFn: LongInt): LongInt; inline;
@@ -386,6 +392,15 @@ var
   end;
 
 begin
+{$IFDEF WINDOWS}
+  { from the program's own folder, by full path: never the search path }
+  if LuaLib = NilHandle then LuaLib := TLibHandle(LoadOwnDll('lua54.dll'));
+  if LuaLib = NilHandle then
+  begin
+    ErrMsg := 'Lua 5.4 is not installed (lua54.dll in ' + OwnFolder + ')';
+    Exit(False);
+  end;
+{$ELSE}
   if LuaLib = NilHandle then LuaLib := LoadLibrary('liblua5.4.so.0');
   if LuaLib = NilHandle then LuaLib := LoadLibrary('liblua5.4.so');
   if LuaLib = NilHandle then
@@ -393,6 +408,7 @@ begin
     ErrMsg := 'Lua 5.4 is not installed (liblua5.4.so.0; Debian: sudo apt install liblua5.4-0)';
     Exit(False);
   end;
+{$ENDIF}
   Ok := True;
   Sym(lua_newstate, 'lua_newstate');
   Sym(lua_close, 'lua_close');
@@ -464,7 +480,7 @@ begin
     ErrMsg := 'EnableLua was called already';
     Exit(MV_BAD_ARGUMENT);
   end;
-  if not DirectoryExists(Dir) then
+  if not {$IFDEF WINDOWS}IsFolder{$ELSE}DirectoryExists{$ENDIF}(Dir) then
   begin
     ErrMsg := 'no folder ' + Dir + ' for Lua scripts';
     Exit(MV_BAD_ARGUMENT);

@@ -22,19 +22,37 @@
 program MvCsv;
 
 {$mode objfpc}{$H+}
+{$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF}
 
-uses SysUtils, BaseUnix, MvMini, MvEmbedded, MvArgs;
+uses SysUtils, {$IFDEF UNIX}BaseUnix, {$ELSE}MvOs, {$ENDIF}MvMini, MvEmbedded, MvArgs;
 
 const
   USAGE = 'mvcsv import WHERE FILE CSV [--key N] [--mv C] [--sv C] [--iconv]'#10 +
           '       mvcsv export WHERE FILE [--json] [--raw] [--mv C] [--sv C]';
 
 { the C library's file calls and words for errors, as Python's }
+{$IFDEF UNIX}
 function strerror(Err: LongInt): PChar; cdecl; external 'c';
 function c_open(Path: PChar; Flags: LongInt): LongInt; cdecl; external 'c' name 'open';
 function c_read(Fd: LongInt; Buf: Pointer; N: PtrUInt): PtrInt; cdecl; external 'c' name 'read';
 function c_close(Fd: LongInt): LongInt; cdecl; external 'c' name 'close';
 function c_errno: PLongInt; cdecl; external 'c' name '__errno_location';
+{$ELSE}
+{ the same calls from Windows' C library, the file opened in binary mode (no CR/LF changes), by its
+  UTF-16 name (WidePath: any characters, and long paths) }
+function strerror(Err: LongInt): PChar; cdecl; external 'msvcrt';
+function msvcrt_wopen(Path: PWideChar; Flags: LongInt): LongInt; cdecl; external 'msvcrt' name '_wopen';
+function c_read(Fd: LongInt; Buf: Pointer; N: LongWord): LongInt; cdecl; external 'msvcrt' name '_read';
+function c_close(Fd: LongInt): LongInt; cdecl; external 'msvcrt' name '_close';
+function c_errno: PLongInt; cdecl; external 'msvcrt' name '_errno';
+
+function c_open(Path: PChar; Flags: LongInt): LongInt;
+begin
+  Result := msvcrt_wopen(PWideChar(WidePath(StrPas(Path))), Flags or $8000);   { _O_BINARY }
+end;
+const
+  ESysEINTR = 4;                                 { as BaseUnix has it }
+{$ENDIF}
 
 var
   Db: TMvDatabase;

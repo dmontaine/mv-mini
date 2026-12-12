@@ -14,10 +14,11 @@
 program selftest;
 
 {$mode objfpc}{$H+}
+{$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF}
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, BaseUnix, Unix, Linux, Sockets, MvMini, MvEngine, MvStore, MvProto, MvExt, MvServe,
+  Classes, SysUtils, {$IFDEF UNIX}BaseUnix, Unix, Linux, {$ELSE}MvOs, MvTls, ctypes, {$ENDIF}Sockets, MvMini, MvEngine, MvStore, MvProto, MvExt, MvServe,
   MvEmbedded, Orders, Accounts, Search, BookKeys;
 
 const
@@ -29,7 +30,11 @@ const
   PORT_TLS = 7706;
   PORT_LIMIT = 7707;     { the HELLO deadline, frame claims, accept back-off }
   PORT_STOP = 7708;      { StopServe }
+{$IFDEF UNIX}
   MSG_NOSIGNAL_ = $4000;
+{$ELSE}
+  MSG_NOSIGNAL_ = 0;     { Windows raises no SIGPIPE }
+{$ENDIF}
 
 var
   Passed, Failed: LongInt;
@@ -78,6 +83,7 @@ end;
 
 { ---------------------------------------------------------------- small helpers }
 
+{$IFDEF UNIX}
 function c_mkdtemp(Template: PChar): PChar; cdecl; external 'c' name 'mkdtemp';
 function c_getrusage(Who: LongInt; Ru: Pointer): LongInt; cdecl; external 'c' name 'getrusage';
 
@@ -88,6 +94,51 @@ begin
   clock_gettime(CLOCK_MONOTONIC, @Ts);
   Result := Ts.tv_sec + Ts.tv_nsec / 1e9;
 end;
+{$ELSE}
+type
+  TProcMem = record
+    cb, PageFaultCount: LongWord;
+    PeakWorkingSetSize, WorkingSetSize, QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage,
+    QuotaPeakNonPagedPoolUsage, QuotaNonPagedPoolUsage, PagefileUsage, PeakPagefileUsage: PtrUInt;
+  end;
+
+function QueryPerformanceCounter(var C: Int64): LongBool; stdcall; external 'kernel32';
+function QueryPerformanceFrequency(var F: Int64): LongBool; stdcall; external 'kernel32';
+function GetCurrentProcess_: PtrUInt; stdcall; external 'kernel32' name 'GetCurrentProcess';
+function GetProcessTimes(P: PtrUInt; var C, E, K, U: Int64): LongBool; stdcall; external 'kernel32';
+function K32GetProcessMemoryInfo(P: PtrUInt; var M: TProcMem; Cb: LongWord): LongBool; stdcall; external 'kernel32';
+
+function NowSecs: Double;
+var
+  C, F: Int64;
+begin
+  C := 0; F := 1;
+  QueryPerformanceCounter(C);
+  QueryPerformanceFrequency(F);
+  Result := C / F;
+end;
+
+{ mkdtemp: the template's XXXXXX made unique, the folder made private (MvOs: mode 0700) }
+function c_mkdtemp(Template: PChar): PChar;
+var
+  S, T: string;
+  I, Try_: LongInt;
+begin
+  S := StrPas(Template);
+  Randomize;
+  for Try_ := 1 to 100 do
+  begin
+    T := S;
+    for I := Length(T) - 5 to Length(T) do T[I] := Chr(Ord('a') + Random(26));
+    if FpMkdir(T, &700) = 0 then
+    begin
+      Move(T[1], Template^, Length(T));
+      Exit(Template);
+    end;
+  end;
+  Result := nil;
+end;
+{$ENDIF}
 
 { Removes a folder and everything in it (links are removed, not followed). }
 procedure RemoveTree(const Path: string);
@@ -129,8 +180,18 @@ end;
 function ModeOf(const Path: string): LongWord;
 var
   St: Stat;
+{$IFDEF WINDOWS}
+  Known: Boolean;
+{$ENDIF}
 begin
+{$IFDEF WINDOWS}
+  { no mode bits: 0700 / 0600 when the ACL is private (MvOs), 0755 / 0644 when anyone else may read }
+  if fpStat(Path, St) <> 0 then Exit(&7777);
+  if OthersMayUse(Path, Known) then Result := &644 else Result := &600;
+  if fpS_ISDIR(St.st_mode) then Result := Result or &100 or ((Result and &044) shr 2);
+{$ELSE}
   if fpStat(Path, St) = 0 then Result := St.st_mode and &777 else Result := &7777;
+{$ENDIF}
 end;
 
 function SizeOf_(const Path: string): Int64;
@@ -240,12 +301,21 @@ end;
 
 { This process's CPU time, user and system, in seconds. }
 function ProcessCpu: Double;
+{$IFDEF WINDOWS}
+var
+  C, E, K, U: Int64;
+begin
+  C := 0; E := 0; K := 0; U := 0;
+  GetProcessTimes(GetCurrentProcess_, C, E, K, U);
+  Result := (K + U) / 1e7;                { 100 ns units }
+{$ELSE}
 var
   Ru: array[0..17] of Int64;              { struct rusage begins with two timevals }
 begin
   FillChar(Ru, SizeOf(Ru), 0);
   c_getrusage(0, @Ru[0]);                 { RUSAGE_SELF }
   Result := Ru[0] + Ru[1] / 1e6 + Ru[2] + Ru[3] / 1e6;
+{$ENDIF}
 end;
 
 { This process's resident memory in KB, from /proc/self/status. }
@@ -255,6 +325,16 @@ var
   Buf: array[0..8191] of Char;
   N, P: LongInt;
   T: string;
+{$IFDEF WINDOWS}
+var
+  M: TProcMem;
+begin
+  FillChar(M, SizeOf(M), 0);
+  M.cb := SizeOf(M);
+  if K32GetProcessMemoryInfo(GetCurrentProcess_, M, SizeOf(M)) then Result := M.WorkingSetSize div 1024
+  else Result := -1;
+end;
+{$ELSE}
 begin
   Result := -1;
   Fd := fpOpen('/proc/self/status', O_RDONLY);
@@ -270,6 +350,7 @@ begin
   while (P <= Length(T)) and (T[P] in ['0'..'9']) do Inc(P);
   Result := StrToInt64Def(Copy(T, 1, P - 1), -1);
 end;
+{$ENDIF}
 
 { ---- raw TCP, for the service's limits }
 
@@ -291,6 +372,14 @@ begin
 end;
 
 procedure TcpTimeout(Fd: cint; Ms: LongInt);
+{$IFDEF WINDOWS}
+var
+  T: LongWord;                            { Windows: milliseconds }
+begin
+  T := Ms;
+  fpSetSockOpt(Fd, SOL_SOCKET, SO_RCVTIMEO, @T, SizeOf(T));
+end;
+{$ELSE}
 var
   Tv: TTimeVal;
 begin
@@ -298,6 +387,7 @@ begin
   Tv.tv_usec := (Ms mod 1000) * 1000;
   fpSetSockOpt(Fd, SOL_SOCKET, SO_RCVTIMEO, @Tv, SizeOf(Tv));
 end;
+{$ENDIF}
 
 function TcpSend(Fd: cint; const S: string): Boolean;
 var
@@ -1201,8 +1291,56 @@ begin
   end;
 end;
 
+{$IFDEF WINDOWS}
+{ Windows: a junction is a link, as lstat says on Linux: removing a folder that holds one removes
+  the junction, never what it points at }
+procedure TestWindowsLinks(const Dir26: string);
+var
+  Outer, Target: string;
+begin
+  Outer := StringReplace(Dir26, '/', '\', [rfReplaceAll]) + '\outer';   { cmd takes / for a switch }
+  Target := StringReplace(Dir26, '/', '\', [rfReplaceAll]) + '\target';
+  ForceDirectories(Outer);
+  ForceDirectories(Target);
+  with TStringList.Create do
+    try
+      Text := 'kept';
+      SaveToFile(Target + '\keep.txt');
+    finally
+      Free;
+    end;
+  if (ExecuteProcess(GetEnvironmentVariable('ComSpec'), ['/c', 'mklink', '/J', Outer + '\j', Target]) <> 0) or
+     not Exists_(Outer + '\j') then
+  begin
+    WriteLn('  (junction test skipped: mklink /J failed)');
+    Exit;
+  end;
+  Check(IsDirPath(Outer + '\j\'), 'the junction leads to its folder');
+  Check(RemoveDirAll(Outer), 'a folder holding a junction is removed');
+  Check(not Exists_(Outer), 'all of it');
+  Check(FileExists(Target + '\keep.txt'), 'and what the junction pointed at is untouched');
+end;
+{$ENDIF}
+
 { ---------------------------------------------------------------- the service on a Unix socket }
 
+{$IFDEF WINDOWS}
+procedure TestUnixSocket(const Dir4, SockPath: string);
+var
+  ErrMsg: string;
+  A: TMvEmbeddedDb;
+begin
+  ErrMsg := '';
+  CheckSt(Serve(Dir4, 'unix:' + SockPath, 0, '', True, ErrMsg), MV_BAD_ARGUMENT, 'no Unix socket service on Windows');
+  Check(Pos('not available on Windows', ErrMsg) > 0, 'and it says so: ' + ErrMsg);
+  A := TMvEmbeddedDb.Create;
+  try
+    CheckSt(A.ConnectTo('unix:' + SockPath), MV_NETWORK, 'no Unix socket client on Windows');
+  finally
+    A.Free;
+  end;
+end;
+{$ELSE}
 procedure TestUnixSocket(const Dir4, SockPath: string);
 var
   Svc: TMvService;
@@ -1278,6 +1416,7 @@ begin
   end;
   Check(not Exists_(SockPath), 'the socket file is removed when the service stops');
 end;
+{$ENDIF}
 
 { ---------------------------------------------------------------- embedded sessions, a database's own hooks }
 
@@ -1378,6 +1517,10 @@ begin
     CheckSt(Adm.Backup('b1'), MV_OK, 'the admin token backs up');
     Check(Exists_(BkRoot + '/b1/P.mvf'), 'into the server''s backup folder');
     CheckSt(Adm.Backup('../escape'), MV_BAD_NAME, 'and only by a plain name');
+{$IFDEF WINDOWS}
+    CheckSt(Adm.Backup('CON'), MV_BAD_NAME, 'not a device name, on Windows');
+    CheckSt(Adm.Backup('bk.'), MV_BAD_NAME, 'nor a name ending in a dot, on Windows');
+{$ENDIF}
     Adm.CreateFile('AUD');
     CheckSt(Adm.SetAudit('AUD'), MV_OK, 'the admin token sets the audit');
     U.Write('P', '2', 'y');
@@ -1840,13 +1983,29 @@ begin
   ForceDirectories(TlsDir);
   Cert := TlsDir + '/cert.pem';
   Key := TlsDir + '/key.pem';
+{$IFDEF WINDOWS}
+  if (ExeSearch('openssl.exe', GetEnvironmentVariable('PATH')) = '') or
+     (ExecuteProcess(ExeSearch('openssl.exe', GetEnvironmentVariable('PATH')),
+        ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', Key,
+         '-out', Cert, '-days', '2', '-subj', '/CN=MV Mini self-test',
+         '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost']) <> 0) or not Exists_(Cert) then
+{$ELSE}
   if (fpSystem('openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ''' + Key +
                ''' -out ''' + Cert + ''' -days 2 -subj ''/CN=MV Mini self-test'' ' +
                '-addext subjectAltName=IP:127.0.0.1,DNS:localhost >/dev/null 2>&1') <> 0) or not Exists_(Cert) then
+{$ENDIF}
   begin
     WriteLn('  (TLS tests skipped: openssl could not make a test certificate)');
     Exit;
   end;
+{$IFDEF WINDOWS}
+  { the DLLs do not come with Windows: beside the program, or no TLS }
+  if TlsAvailable <> '' then
+  begin
+    WriteLn('  (TLS tests skipped: ' + TlsAvailable + ')');
+    Exit;
+  end;
+{$ENDIF}
   ErrMsg := '';
   CheckSt(Serve(D23, '127.0.0.1', PORT_TLS, 'tlstoken', True, ErrMsg, '', '', '', Cert, ''), MV_BAD_ARGUMENT,
           'TLS needs the key as well as the certificate');
@@ -1938,7 +2097,11 @@ begin
     if fpSend(Fd, @Hello[I], 1, MSG_NOSIGNAL_) <> 1 then Break;
     K := fpRecv(Fd, @B, 1, 0);
     if K = 0 then Break;                  { closed }
+{$IFDEF WINDOWS}
+    if (K < 0) and (SockErrno <> ESysEAGAIN) then Break;   { a socket's error is Winsock's }
+{$ELSE}
     if (K < 0) and (fpgeterrno <> ESysEAGAIN) and (fpgeterrno <> ESysEWOULDBLOCK) then Break;
+{$ENDIF}
   end;
   SlowSecs := NowSecs - T0;
   CloseSocket(Fd);
@@ -1954,7 +2117,9 @@ var
   Hello, Claimed, Ans, Big, Back: string;
   HelloOk, I, NFill, Used: LongInt;
   D, E2: TMvDatabase;
+{$IFDEF UNIX}
   Lim, Low: TRLimit;
+{$ENDIF}
   Sr: TSearchRec;
   C0, Spent: Double;
 begin
@@ -2000,7 +2165,8 @@ begin
     Check((SlowSecs > 8.9) and (SlowSecs < 11.9), 'a HELLO a byte every 3 s is cut off at 10 s: ' +
           FloatToStrF(SlowSecs, ffFixed, 0, 2));
 
-    { out of file descriptors: the accept loop pauses }
+    { out of file descriptors: the accept loop pauses (Linux: Windows has no such limit to lower) }
+{$IFDEF UNIX}
     if fpGetRLimit(RLIMIT_NOFILE, @Lim) = 0 then
     begin
       Used := 0;
@@ -2037,6 +2203,7 @@ begin
         E2.Close;
       end;
     end;
+{$ENDIF}
     D.Close;
   finally
     if Slow <> nil then Join(Slow);
@@ -2146,6 +2313,7 @@ begin
       Cat.Free;
       St2.Free;
     end;
+{$IFDEF UNIX}
     CheckSt(Db.Open(D25), MV_OK, 'names: a folder with a pair opens');
     CheckSt(Db.Write('Titles', '1', 'other'), MV_OK, 'names: both usable');
     CheckSt(Db.Read('TITLES', '1', V), MV_OK, 'names: read the first');
@@ -2154,6 +2322,14 @@ begin
     CheckSt(Db.CreateFile('Titles'), MV_BAD_NAME, 'names: but not made again');
     CheckSt(Db.Read('TITLES', '1', V), MV_OK, 'names: the first is still there');
     Db.Close;
+{$ELSE}
+    { on NTFS the pair is one file: refused at open, naming both, and nothing written }
+    Marked_ := ReadWhole(D25 + '/_catalog.mvf');
+    CheckSt(Db.Open(D25), MV_BAD_NAME, 'names: a folder with a pair is refused on Windows');
+    Check((Pos('TITLES', Db.LastError) > 0) and (Pos('Titles', Db.LastError) > 0),
+          'names: naming both: ' + Db.LastError);
+    Check(ReadWhole(D25 + '/_catalog.mvf') = Marked_, 'names: and nothing in it was written');
+{$ENDIF}
   finally
     Db.Free;
   end;
@@ -2168,7 +2344,7 @@ var
   A, B, C: TMvEmbeddedDb;
   L0: Double;
 begin
-  Lib := ExtractFilePath(ExpandFileName(fpReadLink('/proc/self/exe'))) + '../clients/lua';
+  Lib := ExtractFilePath(ExpandFileName({$IFDEF UNIX}fpReadLink('/proc/self/exe'){$ELSE}ParamStr(0){$ENDIF})) + '../clients/lua';
   ForceDirectories(LDir);
   Em := '';
   CheckSt(EnableLua(Tmp + '/no-such', Lib, Em), MV_BAD_ARGUMENT, 'EnableLua: no folder');
@@ -2288,7 +2464,11 @@ begin
   TestConversions;
 
   Templ := GetEnvironmentVariable('TMPDIR');
+{$IFDEF WINDOWS}
+  if Templ = '' then Templ := ExcludeTrailingPathDelimiter(GetTempDir(False));
+{$ELSE}
   if Templ = '' then Templ := '/tmp';
+{$ENDIF}
   Templ := ExcludeTrailingPathDelimiter(Templ) + '/mvmini-selftest-XXXXXX';
   UniqueString(Templ);
   if c_mkdtemp(PChar(Templ)) = nil then
@@ -2309,6 +2489,9 @@ begin
     TestJournal(Tmp + '/db3');
     TestDamage(Tmp + '/db5');
     TestNewerFormat(Tmp + '/db6');
+{$IFDEF WINDOWS}
+    TestWindowsLinks(Tmp + '\db26');
+{$ENDIF}
     TestUnixSocket(Tmp + '/db4', Tmp + '/mvmini.sock');
     TestSessionsAndHooks(Tmp + '/db7', Tmp + '/db8');
     TestAdminToken(Tmp + '/db10', Tmp + '/backups');
