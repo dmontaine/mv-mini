@@ -7,7 +7,7 @@
 # and '#import "mvmini"', or after install-into-tiko.sh with '#import "vendor/mvmini"'.
 [package]
 name = "mvmini"
-version = "0.2.0"
+version = "0.3.0"
 
 [target.test_mvmini]
 main    = "test_mvmini.tiko"

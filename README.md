@@ -27,8 +27,8 @@ mvmini-hello ./other-data       # the same program, embedded: it opens the folde
 MV Mini runs on 64-bit Windows 10 (version 1903 or later) and Windows 11. The release `win-mvmini-VERSION.zip` is unpacked and run from its folder; nothing is installed. In PowerShell:
 
 ```powershell
-Expand-Archive win-mvmini-0.2.1.zip .
-cd win-mvmini-0.2.1
+Expand-Archive win-mvmini-0.3.0.zip .
+cd win-mvmini-0.3.0
 .\bin\hello.exe .\hello-data                    # embedded: it opens the folder itself
 .\bin\mvmini-server.exe .\data                  # the server, in a window of its own
 ```
@@ -88,7 +88,7 @@ The unit `MvMini` has the functions that work on records, none of which needs a 
 | Sequences | `NextSeq` `SetSeq` |
 | Transactions | `BeginTransaction` `Commit` `Rollback` `InTransaction` |
 | Locks | `Lock` `LockShared` `Unlock` `LockFile` `UnlockFile` `UnlockAll`, with an optional wait in milliseconds |
-| Indexes | `CreateIndex` (exact, numeric, or through a conversion such as `'MCU'`) `DeleteIndex` `ListIndexes` `IndexConversion` `Find` `FindRange` `FindPrefix` |
+| Indexes | `CreateIndex` (exact, numeric, or through a conversion such as `'MCU'`) `DeleteIndex` `ListIndexes` `IndexConversion` `Find` `FindRange` `FindPrefix` `CountFind` `CountRange` `CountPrefix` |
 | Dictionary (optional) | `DefineField` `RemoveField` `GetField` `ListFields` `GetDictionary` `FieldNo` `ReadNamed` `WriteNamed` `FindNamed` `CacheDictionary` |
 | Dictionary upkeep | `RenameField` `SetFieldConversions` `SetFieldDescription` `FieldNames` `ExportDictionary` `ImportDictionary` `CopyDictionary` `ClearDictionary` `CheckRecord` |
 | Changes | `Watch` `Unwatch` `WaitChange` |
@@ -98,7 +98,7 @@ The unit `MvMini` has the functions that work on records, none of which needs a 
 
 * Every call returns a status, `MV_OK` (0) or the reason (`MV_NOT_FOUND`, `MV_LOCKED` …), and `LastError` gives the reason in words. Nothing raises an exception. Answers come back in `out` parameters.
 * Locks are mandatory and belong to a session. While another session holds a record's lock, a `Write` or `DeleteRecord` of it is refused with `MV_LOCKED`. `Write` and `DeleteRecord` release your lock; `WriteU` keeps it. A session's locks end with it.
-* Indexes hold every value and subvalue of their field. They are kept in memory, rebuilt when a file is opened and updated with every write.
+* Indexes hold every value and subvalue of their field. They are kept in memory, loaded when a file is opened (saved at the last clean close, or else rebuilt) and updated with every write.
 * There is no query language. `SelectAll` lists every id in a stable order, and `Find`, `FindRange` and `FindPrefix` go through an index. Anything more is the client's job, or an extension's.
 * A transaction keeps a session's writes until `Commit`, which stores all of them or none, even across a crash.
 
@@ -175,9 +175,9 @@ examples/nginx/run-all.sh       # after ./build.sh; needs nginx with the stream 
 
 ## Storage
 
-A database is a folder: `mvmini.lock` (held by the one program that owns the folder), `_catalog.mvf` (files, indexes, dictionaries, limits, sequences), one `NAME.mvf` per file, `_journal.mvj` while a transaction over several files is being stored, and `server.token` when the server made its own. Folders are created with mode 0700 and files with 0600.
+A database is a folder: `mvmini.lock` (held by the one program that owns the folder), `_catalog.mvf` (files, indexes, dictionaries, limits, sequences), one `NAME.mvf` per file with its `NAME.mvx` (the id map and indexes saved at a clean close, to open fast; it can always be deleted), `_journal.mvj` while a transaction over several files is being stored, and `server.token` when the server made its own. Folders are created with mode 0700 and files with 0600.
 
-Each `.mvf` is an append-only log of CRC-checked entries. A write is one append and a flush (`--no-sync` or `Open(Folder, False)` trades the flush for speed). After a crash a torn entry at the end is cut off; damage with good entries after it gives `MV_CORRUPT` and leaves the file alone. Old copies are reclaimed by `Compact`, or automatically once more than half of a file over 1 MB is dead. `Backup` copies a consistent folder while writes go on.
+Each `.mvf` is an append-only log of CRC-checked entries. A write is one append and a flush (`--no-sync` or `Open(Folder, False)` trades the flush for speed). After a crash a torn entry at the end is cut off; damage with good entries after it gives `MV_CORRUPT` and leaves the file alone: at open when the whole log is read, or, when the file opens from its `.mvx`, at the first read of the damaged record. Old copies are reclaimed by `Compact`, or automatically once more than half of a file over 1 MB is dead. `Backup` copies a consistent folder while writes go on.
 
 Chapter 16 of the book covers storage and operations, chapter 18 lists the limits, and appendix B gives the file formats.
 
@@ -199,8 +199,9 @@ The TLS tests need `openssl`, and the Lua ones Lua 5.4; each set is skipped with
 
 ```
 mvmini/          the units (mvmini/README.md): MvMini (the API, client, record functions),
-                 MvEmbedded (embedded mode, TMvService, OpenWhere), MvEngine, MvStore, MvProto,
-                 MvServe, MvExt, MvLua, MvTls, MvTlsServer, MvOs (Windows' file calls);
+                 MvEmbedded (embedded mode, TMvService, OpenWhere), MvEngine, MvStore,
+                 MvKeyMap, MvBTree, MvProto, MvServe, MvExt, MvLua, MvTls, MvTlsServer,
+                 MvOs (Windows' file calls);
                  mvmini_client.lpk for Lazarus
 server/          mvmini_server.pas (mvmini-server), custom_server.pas (with the example extensions)
 extensions/      orders, accounts, search (extensions), bookkeys (a write hook), extutil;

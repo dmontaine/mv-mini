@@ -503,7 +503,7 @@ Db.Find('BOOKS', 4, '978-0-00-000002-2', Ids);       { Ids: FM between them; MV_
 <li>Every value and subvalue is indexed. A book with three authors in field 2 is found by any one of them. A customer with two phone numbers is found by either.</li>
 <li>Matches are exact, byte for byte: <code>'Zoë'</code> is not <code>'ZOË'</code>, unless the index has a conversion (below).</li>
 <li><code>Find</code> returns its ids in <code>SelectAll</code>'s order, the same every time, whatever order the records were written in.</li>
-<li>Indexes can't fall out of step with the data. They live in memory, are rebuilt from the file when it's opened, and every write updates them in the same step as the data.</li>
+<li>Indexes can't fall out of step with the data. They live in memory, are loaded with the file when it's opened (saved beside it at the last clean close, or else rebuilt from its records), and every write updates them in the same step as the data.</li>
 <li>An index costs memory (roughly the size of the indexed values, plus their ids) and some time when its file is opened.</li>
 <li><code>ListIndexes(File, Fields)</code> lists the indexed field numbers, <code>IndexConversion(File, Field, Conv)</code> gives one's conversion, and <code>DeleteIndex(File, Field)</code> drops one.</li>
 <li><code>Find</code> on a field with no index answers <code>MV_NO_INDEX</code>. It never falls back to reading the whole file.</li>
@@ -526,7 +526,13 @@ Db.Find('CUSTOMERS', 1, 'zoë müller', Ids);          { finds 'Zoë Müller' (A
 Db.FindRange('ORDERS', 4, '21524', '21530', Ids);    { this week's orders, in date order }
 Db.FindRange('ORDERS', 4, '21530', '', Ids);         { '' leaves an end open: today on }
 Db.FindPrefix('CUSTOMERS', 1, 'MÜ', Ids);            { every name starting MÜ }</pre>
-<p>Both ends of a range are included. Each id comes once, in the order of the values that matched. <code>FindPrefix</code> on an <code>'N'</code> index answers <code>MV_BAD_ARGUMENT</code> (use a range). Both answer <code>MV_NOT_FOUND</code> when nothing matches.</p>
+<p>Both ends of a range are included. Each id comes once, in the order of the values that matched. <code>FindPrefix</code> on an <code>'N'</code> index answers <code>MV_BAD_ARGUMENT</code> (use a range), and so does <code>CountPrefix</code>. Both answer <code>MV_NOT_FOUND</code> when nothing matches.</p>
+
+<h2>Counting</h2>
+<p><code>CountFind</code>, <code>CountRange</code> and <code>CountPrefix</code> say how many records <code>Find</code>, <code>FindRange</code> and <code>FindPrefix</code> would list, without listing them:</p>
+<pre class="code">Db.CountRange('ORDERS', 4, '21524', '21530', N);     { how many orders this week }
+Db.CountPrefix('CUSTOMERS', 1, 'MÜ', N);</pre>
+<p>The index keeps a count in each of its pages, so <code>CountFind</code> takes well under a millisecond whether the answer is 10 records or a million. So do <code>CountRange</code> and <code>CountPrefix</code> while no record has more than one value in the indexed field. Once some record does, they walk the matching entries so that each record counts once, and take about as long as <code>FindRange</code>. After the file is opened from its saved indexes, the first <code>CountRange</code> or <code>CountPrefix</code> on an index looks through the whole index once to learn whether any record has several values (about a tenth of a second at a million records). A count of nothing is 0, with <code>MV_OK</code>.</p>
 
 <!-- ================================================================== 9 -->
 <h1 id="ch9"><span class="num">9</span>The dictionary and conversions</h1>
@@ -671,9 +677,9 @@ mvmini-server /srv/mvdata --host 0.0.0.0 --token-file /etc/mvmini/token \
 Db.Connect('dbhost', 7171, Token);
 { or in one call, from a WHERE string: }
 Db.ConnectTo('tls:dbhost:7171', Token, '/etc/mvmini/tls.crt');</pre>
-<p>With a certificate from a public authority, <code>UseTls</code> needs no file: the system's trusted roots are used. A second argument, <code>UseTls(CaFile, 'db.example.com')</code>, checks a different name than the one connected to. A certificate that doesn't check out gets <code>MV_NETWORK</code>, with OpenSSL's reason. The tools take <code>tls:HOST:PORT</code> as their <code>WHERE</code>, with the certificate to trust in <code>MVMINI_TLS_CA</code>.</p>
+<p>With a certificate from a public authority, <code>UseTls</code> needs no file: the system's trusted roots are used. A second argument, <code>UseTls(CaFile, 'db.example.com')</code>, checks a different name than the one connected to. A certificate that doesn't check out gets <code>MV_NETWORK</code>, with the reason. The tools take <code>tls:HOST:PORT</code> as their <code>WHERE</code>, with the certificate to trust in <code>MVMINI_TLS_CA</code>.</p>
 <p>TLS (1.2 or later) is done by the system's OpenSSL 3, which <code>MvTls</code> and <code>MvTlsServer</code> load when it is first needed.</p>
-<div class="windows"><b>On Windows.</b> OpenSSL 3 comes with MV Mini, in <code>bin\</code>. The trusted roots are those in Windows' own store. Windows fetches many of them only when it first needs one, so a public certificate whose root this computer has never used is refused until Windows has fetched it, which happens the first time Edge or another Windows program meets a certificate from the same authority. Naming a CA file avoids this. Windows has no <code>openssl</code> command, so chapter 17 makes the certificate and key in PowerShell 7.</div>
+<div class="windows"><b>On Windows.</b> OpenSSL 3 comes with MV Mini, in <code>bin\</code>. The trusted roots are those in Windows' own store, and a root Windows has not fetched yet is fetched when first needed (a connection waits while it is; offline, a certificate from an unknown authority is refused only after Windows gives up, which can take some seconds). The Python client uses Python's own TLS, which cannot make Windows fetch a root: if it refuses a public certificate, pass the authority's certificate to <code>use_tls</code>. Windows has no <code>openssl</code> command, so chapter 17 makes the certificate and key in PowerShell 7.</div>
 
 <p>nginx can also provide the TLS, in front of a server on loopback (chapter 11).</p>
 
@@ -1015,6 +1021,7 @@ print mvmini.Extract( rec, 2 )</pre>
 <tr><td><code>mvmini.lock</code></td><td>the owner's exclusive OS lock: one program per folder</td></tr>
 <tr><td><code>_catalog.mvf</code></td><td>the files, their indexes, dictionaries, limits and sync settings; the sequences; the audit setting; the folder's format number</td></tr>
 <tr><td><code><i>NAME</i>.mvf</code></td><td>one per file: its records</td></tr>
+<tr><td><code><i>NAME</i>.mvx</code></td><td>the file's id map and indexes, saved when it was last closed cleanly, so the next open is faster. It can always be deleted</td></tr>
 <tr><td><code>_journal.mvj</code></td><td>only while a transaction that writes to several files is being stored (chapter 7)</td></tr>
 <tr><td><code>server.token</code></td><td>the token <code>mvmini-server</code> made, when it was given none (chapter 10)</td></tr>
 </table>
@@ -1024,13 +1031,14 @@ print mvmini.Extract( rec, 2 )</pre>
 
 <h2>The log</h2>
 <p>Each <code>.mvf</code> is an <b>append-only log</b>. Every write or delete adds one entry: a header (the tag <code>MVR1</code>, the operation, the lengths and a CRC-32) and then the id and the record. Nothing is ever overwritten in place. When a file is opened, MV Mini reads its log once and keeps, for each id, where its latest copy is and how long it is. Reads then go straight to that copy.</p>
+<p>Reading a large log takes time, so a clean close saves that map and the file's indexes beside the log, in <code><i>NAME</i>.mvx</code>. The next open loads them and reads only what was written to the log after them. An <code>.mvx</code> is used only when its checksum is good and it still matches the log and the file's index definitions; otherwise the log is read from the start, as without one. The log is always the record of the data, so an <code>.mvx</code> can be deleted at any time, and backups leave it out.</p>
 <p>A file is grown ahead of its writes, from 64 KB to 16 MB at a time, and the space after the log is zeros. A synced write then doesn't change the file's size, which makes it faster. <code>Stats</code> and <code>FileInfo</code> count only the log.</p>
 
 <h2>Crashes</h2>
 <ul>
 <li>A write is acknowledged only after its entry is appended and, with syncing on (the default), flushed to the disk. Through the server, the writes of many sessions share their flushes (chapter 10), but none is acknowledged before its flush.</li>
 <li>A crash or power cut can therefore damage only an entry that was never acknowledged, and only at the end of the log. On the next open, the CRC finds it and it is cut off. The file then holds exactly the writes that completed.</li>
-<li>Damage with good entries after it isn't a torn write, so it isn't cut off: the file is left alone and opening it answers <code>MV_CORRUPT</code>. Restore it from a backup. A data file that has gone missing is reported the same way, never made again empty.</li>
+<li>Damage with good entries after it isn't a torn write, so it isn't cut off: the file is left alone and answers <code>MV_CORRUPT</code>. Opening reads and checks the whole log when there is no current <code>NAME.mvx</code>, and finds it then. After a clean close the next open reads only what was written after the <code>.mvx</code>, so a damaged record is found when it is first read: that read answers <code>MV_CORRUPT</code>, and so does a write, delete or new index that needs it, while the other records go on working. Each record is checked once per open. Restore it from a backup. A data file that has gone missing is reported the same way, never made again empty.</li>
 <li>If a flush fails, the entry is cut off again and that file refuses writes until the database is opened again. Through the server the database stops (<code>MV_IO</code>), so no session is told a write is safe that isn't.</li>
 <li><code>--no-sync</code> (or <code>Open(Folder, False)</code>) skips the flush. That is much faster, but the last writes before a power cut can be lost. They are still safe if only the program crashes. <code>SetFileSync</code> makes the same choice for one file.</li>
 <li>A transaction's writes are grouped or journaled first, so a crash leaves all of them or none (chapter 7). A damaged journal is discarded whole; it never stops the folder from opening.</li>
@@ -1053,7 +1061,7 @@ print mvmini.Extract( rec, 2 )</pre>
 <li>Records stay on disk. In memory are each id's position and the indexes.</li>
 <li>A record can be up to about 256 MB, and a wire message up to 300 MB. MV Mini is designed for records of a few kilobytes.</li>
 <li>A connection costs the server a thread and a few kilobytes while it is idle; its buffer grows only for the messages it is sent.</li>
-<li>Opening a file reads its whole log once, so the time to open grows with the file's size on disk. Compaction keeps that size close to the live data.</li>
+<li>After a clean close a file opens from its <code>NAME.mvx</code> (its saved id map and indexes) and reads only the log written after it. Otherwise opening reads the whole log once, so that time grows with the file's size on disk; compaction keeps the size close to the live data. A file whose <code>.mvx</code> would pass 2 GB (on the order of 50 million records) always opens the slow way.</li>
 </ul>
 
 <!-- ================================================================== 17 -->
@@ -1186,6 +1194,7 @@ Don't use <code>mvcsv</code> for this: CSV does not keep every record exactly (s
 <tr><td><code>Lock(File, Id [, WaitMs])</code> <code>LockShared</code> <code>Unlock</code> <code>LockFile(File [, WaitMs])</code> <code>UnlockFile</code> <code>UnlockAll</code></td><td>chapter 6</td></tr>
 <tr><td><code>CreateIndex(File, Field [, Conv])</code> <code>DeleteIndex</code> <code>ListIndexes</code> <code>IndexConversion</code></td><td>chapter 8</td></tr>
 <tr><td><code>Find</code> <code>FindRange(File, Field, Lo, Hi, Ids)</code> <code>FindPrefix(File, Field, Prefix, Ids)</code></td><td>chapter 8</td></tr>
+<tr><td><code>CountFind(File, Field, Value, N)</code> <code>CountRange(File, Field, Lo, Hi, N)</code> <code>CountPrefix(File, Field, Prefix, N)</code></td><td>chapter 8</td></tr>
 <tr><td><code>DefineField(File, Name, Field [, OConv, IConv, Desc])</code> <code>RemoveField</code> <code>ListFields</code> <code>GetField</code> <code>GetDictionary</code> <code>FieldNo</code> <code>CacheDictionary</code></td><td>chapter 9</td></tr>
 <tr><td><code>ReadNamed</code> <code>WriteNamed</code> <code>FindNamed</code> <code>(…, Convert = True)</code></td><td>chapter 9</td></tr>
 <tr><td><code>RenameField</code> <code>SetFieldConversions</code> <code>SetFieldDescription</code> <code>FieldNames</code> <code>ExportDictionary</code> <code>ImportDictionary</code> <code>CopyDictionary</code> <code>ClearDictionary</code> <code>CheckRecord</code></td><td>chapter 9</td></tr>
@@ -1282,7 +1291,7 @@ The integers are little-endian 32-bit. <code>total</code> counts the bytes after
 <li><b>Refusals:</b> a first request that isn't a HELLO with a good token is answered with <code>MV_DENIED</code> after a second, and the connection closed. A protocol outside the server's <code>MIN_PROTOCOL</code> to <code>PROTOCOL</code> gets <code>MV_VERSION</code>, and a client refuses a server older than its own <code>MIN_PROTOCOL</code> the same way. On a Unix socket the server asks the kernel which user connected, and answers a user it doesn't admit with <code>MV_DENIED</code>. A second HELLO on a connection gets <code>MV_PROTOCOL</code>.</li>
 <li><b>Admin commands:</b> with an admin token set, DELETEFILE, SETFILESYNC, SETLIMITS, BACKUP and SETAUDIT from a session that sent the other token answer <code>MV_DENIED</code>.</li>
 <li><b>Ordering:</b> requests on one connection are answered in order, one at a time. A client may send several before reading the replies.</li>
-<li><b>Command numbers:</b> these are the <code>CMD_</code> constants in <code>mvmini/mvmini.pas</code>, from <code>CMD_HELLO</code> (1) to <code>CMD_GETAUDIT</code> (57). Each command's arguments and results are those of the matching <code>TMvDatabase</code> call, in order. Numbers travel as decimal text; booleans as <code>1</code> and <code>0</code>.</li>
+<li><b>Command numbers:</b> these are the <code>CMD_</code> constants in <code>mvmini/mvmini.pas</code>, from <code>CMD_HELLO</code> (1) to <code>CMD_FINDCOUNT</code> (58). Each command's arguments and results are those of the matching <code>TMvDatabase</code> call, in order. The one exception is FINDCOUNT, which serves CountFind, CountRange and CountPrefix: its arguments are file, field, <code>V</code>, <code>R</code> or <code>P</code>, the value (or the range's low end, or the prefix), and the range's high end (<code>""</code> for the other two); its result is the count. A server older than FINDCOUNT answers it with <code>MV_PROTOCOL</code>. Numbers travel as decimal text; booleans as <code>1</code> and <code>0</code>.</li>
 <li><b>Lists of records:</b> ReadMany and WriteMany carry their ids and records packed into one part each: <code>{ len(4) bytes } × n</code>, the same layout as a frame's parts, so any bytes may be inside (<code>PackList</code> and <code>UnpackList</code> in <code>MvMini</code>). ReadMany answers the packed records and a string of <code>1</code>/<code>0</code>, one per id, for found or missing.</li>
 <li><b>Waiting commands</b> (LOCK, READU, LOCKSHARED, LOCKFILE, WAITCHANGE) take the wait in milliseconds as their last argument; the server answers when the wait ends.</li>
 </ul>
@@ -1300,6 +1309,17 @@ The integers are little-endian 32-bit. <code>total</code> counts the bytes after
 <li>After the last entry the file may hold zeros, space reserved for the next writes (chapter 16). A reader stops at the first zero byte where a tag should be.</li>
 <li><b>Groups:</b> a transaction's writes to one file sit between two marker entries, deletes of the keys <code>chr(1)+'group'</code> and <code>chr(1)+'commit'</code>, which no record id can be. A group without its closing marker is a torn write and is not applied.</li>
 <li><b>Damage:</b> a bad entry with nothing good after it is a torn write and is cut off. A bad entry followed by a good one is <code>MV_CORRUPT</code>, and the file is left as it is.</li>
+</ul>
+
+<h2>The saved map: NAME.mvx</h2>
+<p>Written when the file is closed cleanly and after <code>Compact</code>; a cache that can always be deleted:</p>
+<pre class="code">"MVX1"  cut(8)  fp1(4)  fp2(4)  liveBytes(8)  count(4)
+        { keyLen(1) key  at(8)  valueLen(4) } × count
+        extraLen(8)  extra  crc32(4)          the CRC covers everything before it</pre>
+<ul>
+<li><code>cut</code> is the length of the log the map covers. <code>fp1</code> and <code>fp2</code> are CRC-32s of the log's first 4 KB and of the 64 KB before <code>cut</code>. The map is used only when the log is at least <code>cut</code> long and both still match.</li>
+<li>Each id's entry gives where its latest entry starts in the log and the length of its record.</li>
+<li><code>extra</code> holds the indexes: <code>defsLen(4) defs count(4) { len(4) entry } × count</code>, the entries in order. They are used only when <code>defs</code> matches the file's index definitions in the catalog.</li>
 </ul>
 
 <h2>The catalog: _catalog.mvf</h2>

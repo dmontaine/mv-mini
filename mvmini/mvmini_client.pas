@@ -8,8 +8,8 @@ unit mvmini_client;
 interface
 
 uses
-  MvMini, MvTls, MvStore, MvEngine, MvProto, MvExt, MvLua, MvTlsServer, MvServe, MvEmbedded, 
-  LazarusPackageIntf;
+  MvMini, MvTls, MvStore, MvEngine, MvProto, MvExt, MvLua, MvTlsServer, 
+  MvServe, MvEmbedded, MvBTree, MvKeyMap, LazarusPackageIntf;
 
 implementation
 

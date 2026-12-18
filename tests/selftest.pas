@@ -1,10 +1,11 @@
 { selftest -- MV Mini's own tests, against the library in this process: dynamic arrays,
   conversions, the embedded database (records, UTF-8, indexes, the dictionary, persistence,
-  crash-tail repair, compaction), the service run in-process (sessions, mandatory locks, lock
-  waits, release when a session ends, tokens, admin rights, Unix sockets, TLS, the HELLO
-  deadline, frame claims, accept back-off, StopServe), transactions and the journal,
-  many-record calls, stamps, pages, ranges, shared and file locks, limits, sequences, audit,
-  backup, hooks, watches, dictionary maintenance, the client-side helpers, extensions and Lua.
+  crash-tail repair, compaction, the saved key map, the index B+tree), the service run in-process
+  (sessions, mandatory locks, lock waits, release when a session ends, tokens, admin rights, Unix
+  sockets, TLS, the HELLO deadline, frame claims, accept back-off, StopServe), transactions and
+  the journal, many-record calls, stamps, pages, ranges, shared and file locks, limits, sequences,
+  audit, backup, hooks, watches, dictionary maintenance, the client-side helpers, extensions and
+  Lua.
 
       ./build.sh test          (or bin/selftest)
 
@@ -14,12 +15,13 @@
 program selftest;
 
 {$mode objfpc}{$H+}
+{$WARN 4046 OFF}   { Generics.Collections' own warning, as in the engine's units }
 {$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF}
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils, {$IFDEF UNIX}BaseUnix, Unix, Linux, {$ELSE}MvOs, MvTls, ctypes, {$ENDIF}Sockets, MvMini, MvEngine, MvStore, MvProto, MvExt, MvServe,
-  MvEmbedded, Orders, Accounts, Search, BookKeys;
+  MvEmbedded, MvBTree, MvKeyMap, Generics.Collections, Orders, Accounts, Search, BookKeys;
 
 const
   PORT_MAIN = 7701;      { the first service }
@@ -1239,6 +1241,26 @@ begin
     Check(not Exists_(Dir3 + '/_journal.mvj'), 'discarded too');
     Db.Read('T', 'J1', V); CheckEq(V, 'journaled', 'nothing of it stored');
     Db.Close;
+    { ids no write would take (300 bytes, empty, a control character): those entries are skipped,
+      the rest stored, so the file keeps no key its log cannot read back }
+    Body := MkL(4) + #1 + MkL(1) + 'T' + MkL(300) + StringOfChar('x', 300) + MkL(4) + 'long' +
+            #1 + MkL(1) + 'T' + MkL(0) + MkL(5) + 'empty' +
+            #1 + MkL(1) + 'T' + MkL(3) + 'a'#29'b' + MkL(2) + 'fm' +
+            #1 + MkL(1) + 'T' + MkL(2) + 'J2' + MkL(4) + 'good';
+    PutBytes(Dir3 + '/_journal.mvj', RawJournal(Body));
+    CheckSt(Db.Open(Dir3), MV_OK, 'open with a journal holding bad ids');
+    Check(not Exists_(Dir3 + '/_journal.mvj'), 'that journal is done');
+    Db.Read('T', 'J2', V); CheckEq(V, 'good', 'its good entry stored');
+    Check(Db.Exists('T', StringOfChar('x', 300)) <> MV_OK, 'no 300-byte id');
+    Check(Db.Exists('T', 'a'#29'b') <> MV_OK, 'no id with a control character');
+    CheckSt(Db.Write('T', 'J3', 'after'), MV_OK, 'a write after it');
+    Db.Close;
+    CheckSt(Db.Open(Dir3), MV_OK, 'reopen after a journal with bad ids');
+    CheckSt(Db.Read('T', 'J1', V), MV_OK, 'T reads after the reopen');
+    CheckEq(V, 'journaled', 'J1 after the reopen');
+    Db.Read('T', 'J2', V); CheckEq(V, 'good', 'J2 after the reopen');
+    Db.Read('T', 'J3', V); CheckEq(V, 'after', 'J3 after the reopen');
+    Db.Close;
   finally
     Db.Free;
   end;
@@ -1269,6 +1291,1059 @@ begin
     CheckEq(IntToStr(After), IntToStr(Before), 'a damaged file is not cut short');
   finally
     Db.Free;
+  end;
+end;
+
+{ The packed-page B+tree (MvBTree) against a plain set: random adds and removes of short, long
+  and very long keys with shared prefixes; every invariant, the order and Ceiling checked as it
+  goes; then the same after BuildSorted; then emptied. }
+procedure SortStrs(var A: TStringArray; Lo, Hi: LongInt);
+var
+  I, J: LongInt;
+  P, T: string;
+begin
+  while Lo < Hi do
+  begin
+    I := Lo;
+    J := Hi;
+    P := A[(Lo + Hi) div 2];
+    repeat
+      while CompareStr(A[I], P) < 0 do Inc(I);
+      while CompareStr(A[J], P) > 0 do Dec(J);
+      if I <= J then
+      begin
+        T := A[I]; A[I] := A[J]; A[J] := T;
+        Inc(I);
+        Dec(J);
+      end;
+    until I > J;
+    if J - Lo < Hi - I then
+    begin
+      SortStrs(A, Lo, J);
+      Lo := I;
+    end
+    else
+    begin
+      SortStrs(A, I, Hi);
+      Hi := J;
+    end;
+  end;
+end;
+
+procedure TestPackedTree;
+type
+  TSet = specialize TDictionary<string, Byte>;
+var
+  T: TPackedTree;
+  Ref: TSet;
+  Keys: TStringArray;
+  K, Why, Got: string;
+  I, J, N, Bad, OpBad, Step, RankBad: LongInt;
+  C: TBtCursor;
+
+  function RandKey: string;
+  begin
+    case Random(10) of
+      0: Result := IntToStr(Random(5)) + #0 + StringOfChar('v', Random(300)) + #0 + IntToStr(Random(100000));
+      1: if Random(50) = 0 then Result := StringOfChar(Chr(65 + Random(3)), 20000 + Random(5000))
+         else Result := IntToStr(Random(3)) + #0 + 'city ' + IntToStr(Random(40));
+    else
+      Result := IntToStr(Random(3)) + #0 + 'city ' + IntToStr(Random(500)) + #0 + IntToStr(Random(200000));
+    end;
+  end;
+
+  function SortedRef: TStringArray;
+  var
+    S: string;
+    M: LongInt;
+  begin
+    Result := nil;
+    SetLength(Result, Ref.Count);
+    M := 0;
+    for S in Ref.Keys do
+    begin
+      Result[M] := S;
+      Inc(M);
+    end;
+    if M > 1 then SortStrs(Result, 0, M - 1);
+  end;
+
+  { the tree's invariants, its whole order, and Ceiling at a few points, against Ref }
+  procedure Compare(const What: string);
+  var
+    S: TStringArray;
+    M, P, Lo, Hi, Mid: LongInt;
+    Probe: string;
+  begin
+    Why := T.CheckTree;
+    CheckEq(Why, '', What + ': the tree''s invariants');
+    CheckEq(IntToStr(T.Count), IntToStr(Ref.Count), What + ': Count');
+    S := SortedRef;
+    M := 0;
+    Bad := 0;
+    C := T.First;
+    while C.Valid do
+    begin
+      if (M >= Length(S)) or (C.Key <> S[M]) then Inc(Bad);
+      Inc(M);
+      C.Next;
+    end;
+    Check((Bad = 0) and (M = Length(S)), What + ': every key, in order');
+    Bad := 0;
+    for P := 1 to 300 do
+    begin
+      Probe := RandKey;
+      Lo := 0;
+      Hi := Length(S);
+      while Lo < Hi do
+      begin
+        Mid := (Lo + Hi) div 2;
+        if CompareStr(S[Mid], Probe) < 0 then Lo := Mid + 1 else Hi := Mid;
+      end;
+      C := T.Ceiling(Probe);
+      if T.Rank(Probe) <> Lo then Inc(RankBad);
+      if Lo = Length(S) then
+      begin
+        if C.Valid then Inc(Bad);
+      end
+      else if (not C.Valid) or (C.Key <> S[Lo]) or (C.HasPrefix(Probe) <> (Copy(S[Lo], 1, Length(Probe)) = Probe)) then
+        Inc(Bad);
+    end;
+    CheckEq(IntToStr(Bad), '0', What + ': Ceiling and HasPrefix');
+    if (Length(S) > 0) and ((T.Rank(S[0]) <> 0) or (T.Rank(S[High(S)] + #255) <> Length(S))) then Inc(RankBad);
+    CheckEq(IntToStr(RankBad), '0', What + ': Rank (the keys below a key, from the pages'' counts)');
+    RankBad := 0;
+  end;
+
+begin
+  RandSeed := 20261217;
+  RankBad := 0;
+  T := TPackedTree.Create;
+  Ref := TSet.Create;
+  try
+    Check(not T.First.Valid and not T.Ceiling('x').Valid and (T.CheckTree = ''), 'an empty tree');
+    { growing, with some removes }
+    OpBad := 0;
+    for Step := 1 to 4 do
+    begin
+      for I := 1 to 15000 do
+      begin
+        K := RandKey;
+        if Random(4) = 0 then
+        begin
+          Got := BoolToStr(T.Remove(K), True);
+          if Got <> BoolToStr(Ref.ContainsKey(K), True) then Inc(OpBad);
+          Ref.Remove(K);
+        end
+        else
+        begin
+          if T.Add(K) = Ref.ContainsKey(K) then Inc(OpBad);
+          Ref.AddOrSetValue(K, 1);
+        end;
+      end;
+      Compare('grow ' + IntToStr(Step));
+    end;
+    CheckEq(IntToStr(OpBad), '0', 'Add and Remove say whether the key was there');
+    { shrinking: most keys go, so pages empty and merge }
+    Keys := SortedRef;
+    N := 0;
+    for I := 0 to High(Keys) do
+      if Random(10) < 9 then
+      begin
+        if not T.Remove(Keys[I]) then Inc(N);
+        Ref.Remove(Keys[I]);
+      end;
+    CheckEq(IntToStr(N), '0', 'every present key removes');
+    Compare('shrink');
+    Check(not T.Remove('no such key'), 'removing a missing key: False');
+    Check(not T.Add(SortedRef[0]), 'adding a present key: False');
+    { built in one go from sorted keys, then changed }
+    for I := 1 to 40000 do Ref.AddOrSetValue(RandKey, 1);
+    Keys := SortedRef;
+    T.BuildSorted(Keys, Length(Keys));
+    Compare('BuildSorted');
+    for I := 1 to 20000 do
+    begin
+      K := RandKey;
+      if Random(2) = 0 then
+      begin
+        T.Remove(K);
+        Ref.Remove(K);
+      end
+      else
+      begin
+        T.Add(K);
+        Ref.AddOrSetValue(K, 1);
+      end;
+    end;
+    Compare('BuildSorted, then changed');
+    Check(T.MemoryUsed > 0, 'MemoryUsed');
+    { emptied }
+    Keys := SortedRef;
+    for J := High(Keys) downto 0 do T.Remove(Keys[J]);
+    Ref.Clear;
+    Compare('emptied');
+    Check(not T.First.Valid, 'nothing left');
+    T.Add('again');
+    Check(T.Contains('again') and (T.Count = 1) and (T.CheckTree = ''), 'usable again after emptying');
+    T.Add('2'#0'city 7'#0'id42');
+    C := T.Ceiling('2'#0'city 7'#0);
+    Check(C.Valid and (C.ZeroAt(3) = 9) and (C.Tail(10) = 'id42') and (C.Tail(99) = '') and
+          (C.CmpPart(3, 6, 'city 7') = 0) and (C.CmpPart(3, 6, 'city 8') < 0) and (C.ZeroAt(10) = 0),
+          'the cursor''s Tail, ZeroAt and CmpPart');
+    T.BuildSorted(Keys, 0);
+    Check((T.Count = 0) and (T.CheckTree = ''), 'BuildSorted of nothing');
+  finally
+    Ref.Free;
+    T.Free;
+  end;
+end;
+
+{ FindRange and FindPrefix list each record once, in the index's order (by the smallest
+  matching value, then the id), when records have several matching values: against a plain
+  computation over every record.  Then a range of 40,000 ids (a large id set) and small ranges
+  after it (the set made small again). }
+procedure TestFindDistinct(const Dir: string);
+var
+  E: TEngine;
+  Vals: array of TStringArray;
+  I, J, K, N, Round, Bad: LongInt;
+  Rec, Lo, Hi, Pfx, Got, Want, M, V: string;
+  Keys: TStringArray;
+
+  function Expect(const ALo, AHi, APfx: string): string;
+  var
+    R, Q: LongInt;
+    Best: string;
+    Have: Boolean;
+  begin
+    Keys := nil;
+    for R := 1 to N do
+    begin
+      Have := False;
+      Best := '';
+      for Q := 0 to High(Vals[R]) do
+      begin
+        V := Vals[R][Q];
+        if APfx <> '' then
+        begin
+          if Copy(V, 1, Length(APfx)) <> APfx then Continue;
+        end
+        else if (CompareStr(V, ALo) < 0) or (CompareStr(V, AHi) > 0) then Continue;
+        if not Have or (CompareStr(V, Best) < 0) then Best := V;
+        Have := True;
+      end;
+      if Have then
+      begin
+        SetLength(Keys, Length(Keys) + 1);
+        Keys[High(Keys)] := Best + #0 + IntToStr(R);
+      end;
+    end;
+    if Length(Keys) > 1 then SortStrs(Keys, 0, High(Keys));
+    Result := '';
+    for R := 0 to High(Keys) do
+    begin
+      if R > 0 then Result := Result + FM;
+      Result := Result + Copy(Keys[R], Pos(#0, Keys[R]) + 1, MaxInt);
+    end;
+  end;
+
+begin
+  RandSeed := 2026;
+  ForceDirectories(Dir);
+  E := TEngine.Create;
+  try
+    CheckSt(E.Open(Dir), MV_OK, 'open ' + Dir);
+    E.CreateFile('MV');
+    N := 3000;
+    Vals := nil;
+    SetLength(Vals, N + 1);
+    for I := 1 to N do
+    begin
+      K := 1 + Random(4);
+      SetLength(Vals[I], K);
+      Rec := '';
+      for J := 0 to K - 1 do
+      begin
+        Vals[I][J] := 'v' + Format('%.3d', [Random(200)]);     { repeats within a record too }
+        if J > 0 then Rec := Rec + VM;
+        Rec := Rec + Vals[I][J];
+      end;
+      E.Write(1, 'MV', IntToStr(I), 'r' + FM + Rec, False);
+    end;
+    CheckSt(E.CreateIndex('MV', 2, ''), MV_OK, 'index MV field 2');
+    Bad := 0;
+    for Round := 1 to 300 do
+    begin
+      if Round mod 3 = 0 then
+      begin
+        Pfx := 'v' + IntToStr(Random(2)) + IntToStr(Random(10));
+        Want := Expect('', '', Pfx);
+        if E.FindPrefix('MV', 2, Pfx, Got) <> MV_OK then Got := '';
+      end
+      else
+      begin
+        Lo := 'v' + Format('%.3d', [Random(200)]);
+        Hi := 'v' + Format('%.3d', [Random(200)]);
+        if CompareStr(Lo, Hi) > 0 then begin M := Lo; Lo := Hi; Hi := M; end;
+        Want := Expect(Lo, Hi, '');
+        if E.FindRange('MV', 2, Lo, Hi, Got) <> MV_OK then Got := '';
+      end;
+      if Got <> Want then Inc(Bad);
+    end;
+    CheckEq(IntToStr(Bad), '0', 'FindRange and FindPrefix: each record once, in index order (300 calls)');
+    { 40,000 ids in one range, then small ranges }
+    E.CreateFile('WIDE');
+    for I := 1 to 40000 do E.Write(1, 'WIDE', IntToStr(I), 'r' + FM + 'w' + IntToStr(I mod 3) + VM + 'w' + IntToStr(I mod 5), False);
+    E.CreateIndex('WIDE', 2, '');
+    CheckSt(E.FindRange('WIDE', 2, 'w0', 'w9', Got), MV_OK, 'a range of every WIDE record');
+    CheckEq(IntToStr(DCount(Got, FM)), '40000', 'each of the 40,000 once');
+    CheckSt(E.FindRange('MV', 2, 'v010', 'v012', Got), MV_OK, 'a small range after it');
+    CheckEq(Got, Expect('v010', 'v012', ''), 'and its ids are right');
+    CheckSt(E.FindPrefix('WIDE', 2, 'w4', Got), MV_OK, 'a prefix of WIDE');
+    CheckEq(IntToStr(DCount(Got, FM)), '8000', 'w4: every fifth record');
+    E.Close;
+  finally
+    E.Free;
+  end;
+end;
+
+{ Index entries after records change between several values, with repeats, subvalues, empty
+  values, a chr( 0 ) in a value and values that become one through a conversion (MCU, N):
+  only the entries that differ go out and in (IndexChange).  Checked against a model: for every
+  value of every index, Find's ids and CountFind's count; again after a reopen. }
+procedure TestIndexDiff(const Dir: string);
+const
+  P2: array[0..6] of string = ('a', 'b', 'c', 'dd', 'x'#0'y', 'x'#1'y', '');
+  P3: array[0..5] of string = ('ohio', 'OHIO', 'Iowa', 'iowa', 'utah', '');
+  P4: array[0..6] of string = ('1', '01', '-3', 'x', '7', '-0', '');
+var
+  E: TEngine;
+  Recs: array[0..199] of string;
+  Live: array[0..199] of Boolean;
+  Round, I, Bad, Checks: LongInt;
+
+  function Fld(Which: LongInt): string;
+  var
+    K, J: LongInt;
+    V: string;
+  begin
+    Result := '';
+    K := Random(5);
+    for J := 1 to K do
+    begin
+      case Which of
+        2: V := P2[Random(Length(P2))];
+        3: V := P3[Random(Length(P3))];
+      else
+        V := P4[Random(Length(P4))];
+      end;
+      if J > 1 then
+        if Random(4) = 0 then Result := Result + SVM else Result := Result + VM;
+      Result := Result + V;
+    end;
+  end;
+
+  { the model's index value }
+  function IV(Which: LongInt; const V: string): string;
+  var
+    N: Int64;
+    K: LongInt;
+  begin
+    case Which of
+      2: begin
+           Result := V;
+           for K := 1 to Length(Result) do if Result[K] = #0 then Result[K] := #1;
+         end;
+      3: Result := UpperCase(V);
+    else
+      if TryStrToInt64(V, N) and (V <> '') and (V[1] in ['-', '0'..'9']) then Result := 'n' + IntToStr(N)
+      else Result := 't' + V;
+    end;
+  end;
+
+  function Has(Which: LongInt; const Rec, V: string): Boolean;
+  var
+    F, W: string;
+    P, Q: LongInt;
+  begin
+    F := Part(Rec, FM, Which);
+    P := 1;
+    while P <= Length(F) + 1 do
+    begin
+      Q := P;
+      while (Q <= Length(F)) and (F[Q] <> VM) and (F[Q] <> SVM) do Inc(Q);
+      W := Copy(F, P, Q - P);
+      if (W <> '') and (IV(Which, W) = IV(Which, V)) then Exit(True);
+      P := Q + 1;
+    end;
+    Result := False;
+  end;
+
+  { an FM list's entries in byte order, as an FM list again }
+  function Sorted(const L: string): string;
+  var
+    G: TStringArray;
+    K: LongInt;
+  begin
+    G := nil;
+    if L <> '' then
+    begin
+      SetLength(G, DCount(L, FM));
+      for K := 0 to High(G) do G[K] := Part(L, FM, K + 1);
+    end;
+    if Length(G) > 1 then SortStrs(G, 0, High(G));
+    Result := MvMini.Join(G, FM);
+  end;
+
+  procedure CheckAll(const What: string);
+  var
+    Which, K, J, N: LongInt;
+    V, Got, Want: string;
+  begin
+    Bad := 0;
+    Checks := 0;
+    for Which := 2 to 4 do
+      for K := 0 to 6 do
+      begin
+        case Which of
+          2: V := P2[K];
+          3: if K < Length(P3) then V := P3[K] else Continue;
+        else
+          V := P4[K];
+        end;
+        if V = '' then Continue;
+        Want := '';
+        N := 0;
+        for J := 0 to High(Recs) do
+          if Live[J] and Has(Which, Recs[J], V) then
+          begin
+            if Want <> '' then Want := Want + FM;
+            Want := Want + IntToStr(J);
+            Inc(N);
+          end;
+        if E.Find('IX', Which, V, Got) <> MV_OK then Got := '';
+        if Sorted(Got) <> Sorted(Want) then Inc(Bad);
+        if (E.FindCount('IX', Which, 'V', V, '', J) <> MV_OK) or (J <> N) then Inc(Bad);
+        Inc(Checks);
+      end;
+    CheckEq(IntToStr(Bad), '0', What + ' (' + IntToStr(Checks) + ' values)');
+  end;
+
+begin
+  RandSeed := 12181;
+  ForceDirectories(Dir);
+  E := TEngine.Create;
+  try
+    CheckSt(E.Open(Dir), MV_OK, 'open ' + Dir);
+    E.CreateFile('IX');
+    E.CreateIndex('IX', 2, '');
+    E.CreateIndex('IX', 3, 'MCU');
+    E.CreateIndex('IX', 4, 'N');
+    for I := 0 to High(Recs) do Live[I] := False;
+    for Round := 1 to 6 do
+    begin
+      for I := 1 to 1500 do
+      begin
+        Checks := Random(200);
+        if Random(10) = 0 then
+        begin
+          E.DeleteRecord(1, 'IX', IntToStr(Checks));
+          Live[Checks] := False;
+        end
+        else
+        begin
+          Recs[Checks] := 'r' + FM + Fld(2) + FM + Fld(3) + FM + Fld(4);
+          E.Write(1, 'IX', IntToStr(Checks), Recs[Checks], False);
+          Live[Checks] := True;
+        end;
+      end;
+      CheckAll('index entries after changes, round ' + IntToStr(Round));
+    end;
+    E.Close;
+    CheckSt(E.Open(Dir), MV_OK, 'reopen ' + Dir);
+    CheckAll('index entries after a reopen');
+    E.Close;
+  finally
+    E.Free;
+  end;
+end;
+
+{ FindCount against the lists it counts: Find, FindRange and FindPrefix on a text, an "N" and an
+  "MCU" index, while records change between one value, several and none, so the indexes go in
+  and out of having records of two entries.  Then after a reopen (the indexes from the .mvx, the
+  count of such records worked out again), and its errors. }
+{ A record damaged in a cleanly closed file: opening from the .mvx reads no entry before it,
+  so the first read of the damaged record checks it and answers MV_CORRUPT; nothing that needs
+  its old contents (an index entry to take out, an index to build) goes ahead.  Then the .mvx
+  claiming more keys than it holds, cut at several lengths, and a field of many values. }
+procedure TestDamagedRecord(const Dir: string);
+var
+  Db: TMvEmbeddedDb;
+  St: TMvStore;
+  Mvf, Mvx, B, V, Ids, Fields, Snap: string;
+  I, N, At: LongInt;
+  T0: QWord;
+  P: PByte;
+begin
+  ForceDirectories(Dir);
+  Mvf := Dir + '/T.mvf';
+  Mvx := Dir + '/T.mvx';
+  Db := TMvEmbeddedDb.Create;
+  try
+    CheckSt(Db.Open(Dir), MV_OK, 'open db31');
+    Db.CreateFile('T');
+    Db.CreateIndex('T', 2);
+    Db.CreateFile('U');                          { no index: a write over a damaged record repairs it }
+    for I := 1 to 3000 do
+    begin
+      Db.Write('T', IntToStr(I), 'payload-' + Format('%.5d', [I]) + '-' + StringOfChar('x', 100) + FM + 'k' + IntToStr(I mod 10));
+      Db.Write('U', IntToStr(I), 'upay-' + Format('%.5d', [I]) + '-' + StringOfChar('y', 100));
+    end;
+    Db.Close;
+    Check(FileExists(Mvx), 'a clean close saves T.mvx');
+    { six bytes of record 1000's value changed, far from what the .mvx fingerprint covers }
+    B := ReadWhole(Mvf);
+    At := Pos('payload-01000-', B);
+    Check(At > 70000, 'record 1000 is in the middle of T.mvf');
+    for I := 0 to 5 do B[At + 20 + I] := 'Z';
+    PutBytes(Mvf, B);
+    B := ReadWhole(Dir + '/U.mvf');
+    At := Pos('upay-01000-', B);
+    for I := 0 to 5 do B[At + 20 + I] := 'Z';
+    PutBytes(Dir + '/U.mvf', B);
+
+    CheckSt(Db.Open(Dir), MV_OK, 'open db31 again (from T.mvx)');
+    N := -1;
+    CheckSt(Db.Count('T', N), MV_OK, 'T opens from its .mvx');
+    CheckEq(IntToStr(N), '3000', 'T holds 3000 records');
+    CheckSt(Db.Read('T', '999', V), MV_OK, 'record 999 reads');
+    CheckSt(Db.Read('T', '1000', V), MV_CORRUPT, 'the damaged record 1000 answers MV_CORRUPT');
+    CheckSt(Db.Read('T', '1000', V), MV_CORRUPT, 'and again on a second read');
+    CheckSt(Db.Read('T', '1001', V), MV_OK, 'record 1001 reads');
+    CheckSt(Db.Write('T', '1000', 'new' + FM + 'k5'), MV_CORRUPT,
+            'a write over it is refused (its old index entries cannot be found)');
+    CheckSt(Db.DeleteRecord('T', '1000'), MV_CORRUPT, 'so is its delete');
+    CheckSt(Db.BeginTransaction, MV_OK, 'begin');
+    Db.Write('T', '5', 'five' + FM + 'k5');
+    Db.Write('T', '1000', 'new' + FM + 'k5');
+    CheckSt(Db.Commit, MV_CORRUPT, 'a transaction that writes it is refused');
+    CheckSt(Db.Read('T', '5', V), MV_OK, 'record 5 reads');
+    Check(Pos('five', V) = 0, 'and nothing of the refused transaction was stored');
+    CheckSt(Db.CreateIndex('T', 1), MV_CORRUPT, 'an index over the damaged record is refused');
+    Fields := '';
+    Db.ListIndexes('T', Fields);
+    CheckEq(Fields, '2', 'and taken away again');
+    Ids := '';
+    CheckSt(Db.Find('T', 2, 'k1', Ids), MV_OK, 'Find on T still works');
+    CheckEq(IntToStr(DCount(Ids, FM)), '300', 'k1: 300 records');
+    CheckSt(Db.Read('U', '1000', V), MV_CORRUPT, 'U''s damaged record answers MV_CORRUPT');
+    Db.Close;
+    { the store alone (no index, no hook needs the old record): a write over it mends it }
+    St := TMvStore.Create;
+    try
+      St.UseSnapshot := True;
+      CheckSt(St.Open(Dir + '/U.mvf'), MV_OK, 'open U.mvf from U.mvx');
+      Check(St.FromSnapshot, 'U.mvf opened from its .mvx');
+      CheckSt(St.Get('1000', V), MV_CORRUPT, 'the store''s Get of the damaged entry: MV_CORRUPT');
+      CheckSt(St.Get('999', V), MV_OK, 'the store''s Get of 999');
+      CheckSt(St.Put('1000', 'mended'), MV_OK, 'a Put over it');
+      CheckSt(St.Get('1000', V), MV_OK, 'reads again');
+      CheckEq(V, 'mended', 'with what was written');
+      St.Close;
+    finally
+      St.Free;
+    end;
+    { without the .mvx the whole log is read at open, and the damage is found there }
+    Db.Free;
+    Db := TMvEmbeddedDb.Create;
+    DeleteFile(Mvx);
+    CheckSt(Db.Open(Dir), MV_OK, 'open db31 without T.mvx');
+    CheckSt(Db.Count('T', N), MV_CORRUPT, 'reading T''s whole log finds the damage');
+    Db.Close;
+  finally
+    Db.Free;
+  end;
+
+  { an .mvx whose count is more than it can hold, with a good CRC: refused at once }
+  Db := TMvEmbeddedDb.Create;
+  try
+    CheckSt(Db.Open(Dir), MV_OK, 'open db31 for V');
+    Db.CreateFile('V');
+    for I := 1 to 500 do Db.Write('V', IntToStr(I), 'v' + IntToStr(I));
+    Db.Close;
+    Snap := ReadWhole(Dir + '/V.mvx');
+    Check(Length(Snap) > 100, 'V.mvx saved');
+    B := Snap;
+    P := PByte(B);
+    P[28] := $FF; P[29] := $FF; P[30] := $FF; P[31] := $7F;
+    PLongWord(P + Length(B) - 4)^ := NtoLE(Crc32(0, P, Length(B) - 4));
+    PutBytes(Dir + '/V.mvx', B);
+    T0 := GetTickCount64;
+    Db.Open(Dir);
+    N := -1;
+    CheckSt(Db.Count('V', N), MV_OK, 'V opens with an .mvx counting 2^31 keys');
+    CheckEq(IntToStr(N), '500', 'from its log: 500 records');
+    Check(GetTickCount64 - T0 < 5000, 'and at once');
+    Db.Close;
+    { cut at many lengths: never used, never a failure }
+    for I := 1 to 12 do
+    begin
+      PutBytes(Dir + '/V.mvx', Copy(Snap, 1, (Length(Snap) * I) div 13));
+      Db.Open(Dir);
+      N := -1;
+      CheckSt(Db.Count('V', N), MV_OK, 'V with its .mvx cut to ' + IntToStr(I) + '/13');
+      CheckEq(IntToStr(N), '500', 'V cut to ' + IntToStr(I) + '/13: 500 records');
+      Db.Close;
+    end;
+  finally
+    Db.Free;
+  end;
+
+  { one record whose indexed field holds 100,000 values, in descending order }
+  Db := TMvEmbeddedDb.Create;
+  try
+    CheckSt(Db.Open(Dir), MV_OK, 'open db31 for M');
+    Db.CreateFile('M');
+    Db.SetFileSync('M', MV_SYNC_OFF);
+    Db.CreateIndex('M', 1);
+    B := '';
+    for I := 100000 downto 1 do
+    begin
+      if B <> '' then B := B + VM;
+      B := B + Format('%.6d', [I]);
+    end;
+    T0 := GetTickCount64;
+    CheckSt(Db.Write('M', 'many', B), MV_OK, 'write a field of 100,000 values');
+    CheckSt(Db.Write('M', 'many', B + VM + '000000'), MV_OK, 'and again with one value more');
+    Check(GetTickCount64 - T0 < 10000, 'in well under 10 s (' + IntToStr(GetTickCount64 - T0) + ' ms)');
+    Ids := '';
+    Db.Find('M', 1, '054321', Ids);
+    CheckEq(Ids, 'many', 'a value in the middle finds the record');
+    N := -1;
+    Db.CountRange('M', 1, '000000', '000009', N);
+    CheckEq(IntToStr(N), '1', 'a range over the low values counts the record once');
+    Db.Close;
+  finally
+    Db.Free;
+  end;
+end;
+
+procedure TestFindCount(const Dir: string);
+var
+  E: TEngine;
+  I, Round, Bad, Calls, St, N, Want, F: LongInt;
+  Kind, A, B, Got, T: string;
+
+  function Word_: string;
+  const
+    W: array[0..5] of string = ('ohio', 'Ohio', 'OHIO', 'iowa', 'Idaho', 'utah');
+  begin
+    Result := W[Random(6)];
+  end;
+
+  function Num: string;
+  begin
+    if Random(15) = 0 then Result := 'x' + IntToStr(Random(3)) else Result := IntToStr(Random(101) - 50);
+  end;
+
+  function Txt: string;
+  begin
+    Result := 'c' + Format('%.2d', [Random(60)]);
+  end;
+
+  { 0 to 3 values, a repeat now and then }
+  function Many(Which: LongInt): string;
+  var
+    K, J: LongInt;
+    V: string;
+  begin
+    Result := '';
+    case Random(6) of
+      0: K := 0;
+      1, 2: K := 2 + Random(2);
+    else
+      K := 1;
+    end;
+    for J := 1 to K do
+    begin
+      case Which of
+        2: V := Txt;
+        3: V := Num;
+      else
+        V := Word_;
+      end;
+      if J > 1 then Result := Result + VM;
+      Result := Result + V;
+    end;
+  end;
+
+  procedure Change(Id: LongInt);
+  begin
+    if Random(8) = 0 then
+      E.DeleteRecord(1, 'CT', IntToStr(Id))
+    else
+      E.Write(1, 'CT', IntToStr(Id), 'r' + FM + Many(2) + FM + Many(3) + FM + Many(4), False);
+  end;
+
+  procedure Probe;
+  begin
+    F := 2 + Random(3);
+    case Random(3) of
+      0: begin Kind := 'V'; B := ''; end;
+      1: begin Kind := 'R'; end;
+    else
+      begin Kind := 'P'; B := ''; end;
+    end;
+    if (Kind = 'P') and (F = 3) then Kind := 'R';
+    case F of
+      2: begin A := Txt; if Kind = 'R' then B := Txt; if Kind = 'P' then A := Copy(A, 1, Random(4)); end;
+      3: begin
+           A := Num;
+           if Random(6) = 0 then A := '';
+           if Kind = 'R' then
+           begin
+             B := Num;
+             if Random(6) = 0 then B := '';
+           end;
+         end;
+    else
+      begin A := Word_; if Kind = 'R' then B := Word_; if Kind = 'P' then A := Copy(A, 1, Random(3)); end;
+    end;
+    if Kind = 'V' then St := E.Find('CT', F, A, Got)
+    else if Kind = 'R' then St := E.FindRange('CT', F, A, B, Got)
+    else St := E.FindPrefix('CT', F, A, Got);
+    if St = MV_OK then Want := DCount(Got, FM) else Want := 0;
+    if (E.FindCount('CT', F, Kind, A, B, N) <> MV_OK) or (N <> Want) then Inc(Bad);
+    Inc(Calls);
+  end;
+
+begin
+  RandSeed := 1218;
+  ForceDirectories(Dir);
+  E := TEngine.Create;
+  try
+    CheckSt(E.Open(Dir), MV_OK, 'open ' + Dir);
+    E.CreateFile('CT');
+    E.CreateIndex('CT', 2, '');
+    E.CreateIndex('CT', 3, 'N');
+    E.CreateIndex('CT', 4, 'MCU');
+    { first every record of one value: counts straight from the pages }
+    for I := 1 to 2000 do
+      E.Write(1, 'CT', IntToStr(I), 'r' + FM + Txt + FM + Num + FM + Word_, False);
+    Bad := 0;
+    Calls := 0;
+    for Round := 1 to 200 do Probe;
+    { then records changing between one value, several and none }
+    for Round := 1 to 1500 do
+    begin
+      Change(1 + Random(2400));
+      if Round mod 3 = 0 then Probe;
+    end;
+    { and back to one value each (the count of records of two entries back to 0) }
+    for I := 1 to 2400 do
+    begin
+      T := Word_;                                { twice, but one entry through MCU }
+      E.Write(1, 'CT', IntToStr(I), 'r' + FM + Txt + FM + Num + FM + T + VM + UpperCase(T), False);
+    end;
+    for Round := 1 to 200 do Probe;
+    CheckEq(IntToStr(Bad), '0', 'FindCount agrees with Find, FindRange and FindPrefix (' + IntToStr(Calls) + ' calls)');
+    { from an .mvx: not known until the first count, then kept up to date again }
+    E.Close;
+    CheckSt(E.Open(Dir), MV_OK, 'reopen ' + Dir);
+    Bad := 0;
+    Calls := 0;
+    for Round := 1 to 100 do Probe;
+    for Round := 1 to 600 do
+    begin
+      Change(1 + Random(2400));
+      if Round mod 3 = 0 then Probe;
+    end;
+    CheckEq(IntToStr(Bad), '0', 'and after a reopen from the .mvx (' + IntToStr(Calls) + ' calls)');
+    { a record of two values in a range counts once; a range from high to low counts nothing }
+    E.Write(1, 'CT', '1', 'r' + FM + 'c00' + VM + 'c01' + FM + '7' + FM + 'utah', False);
+    CheckSt(E.FindRange('CT', 2, 'c00', 'c01', Got), MV_OK, 'FindRange c00-c01');
+    CheckSt(E.FindCount('CT', 2, 'R', 'c00', 'c01', N), MV_OK, 'FindCount R c00-c01');
+    CheckEq(IntToStr(N), IntToStr(DCount(Got, FM)), 'record 1 counted once');
+    CheckSt(E.FindCount('CT', 2, 'R', 'c50', 'c10', N), MV_OK, 'a range from high to low');
+    CheckEq(IntToStr(N), '0', 'counts nothing');
+    CheckSt(E.FindCount('CT', 2, 'V', 'no such', '', N), MV_OK, 'a value no record has: MV_OK');
+    CheckEq(IntToStr(N), '0', 'and 0');
+    CheckSt(E.FindCount('CT', 9, 'V', 'a', '', N), MV_NO_INDEX, 'a field with no index');
+    CheckSt(E.FindCount('CT', 2, 'X', 'a', '', N), MV_BAD_ARGUMENT, 'a kind other than V, R, P');
+    CheckSt(E.FindCount('CT', 2, 'V', 'a', 'b', N), MV_BAD_ARGUMENT, 'a second value but not a range');
+    CheckSt(E.FindCount('CT', 3, 'P', '1', '', N), MV_BAD_ARGUMENT, 'a prefix of a numeric index');
+    CheckSt(E.FindCount('NOFILE', 2, 'V', 'a', '', N), MV_NO_FILE, 'a file that is not there');
+    E.Close;
+  finally
+    E.Free;
+  end;
+end;
+
+{ The store's packed key map (MvKeyMap) against a plain dictionary: random puts, updates and
+  removes, with enough removes to repack the arena and clear tombstones; every invariant,
+  every key and value, and the walk checked as it goes }
+procedure TestKeyMap;
+type
+  TRef = specialize TDictionary<string, TEntryLoc>;
+var
+  M: TKeyMap;
+  Ref: TRef;
+  Pair: specialize TPair<string, TEntryLoc>;
+  K, Why: string;
+  L, G: TEntryLoc;
+  I, Round, Bad, OpBad, Walked: LongInt;
+  Cur: Int64;
+
+  function RandKey: string;
+  begin
+    case Random(5) of
+      0: if Random(40) = 0 then
+           Result := StringOfChar('o', Random(2) * (256 + Random(300)))   { empty or over 255: kept apart }
+         else
+           Result := StringOfChar('k', 1 + Random(255));
+      1: Result := 'C' + IntToStr(Random(20000));
+    else
+      Result := IntToStr(Random(300000));
+    end;
+  end;
+
+  procedure Compare(const What: string);
+  begin
+    Why := M.CheckMap;
+    CheckEq(Why, '', What + ': the map''s invariants');
+    CheckEq(IntToStr(M.Count), IntToStr(Ref.Count), What + ': Count');
+    Bad := 0;
+    for Pair in Ref do
+      if not M.TryGet(Pair.Key, G) or (G.At <> Pair.Value.At) or (G.VLen <> Pair.Value.VLen) then Inc(Bad);
+    Walked := 0;
+    Cur := 0;
+    while M.Next(Cur, K, G) do
+    begin
+      Inc(Walked);
+      if not Ref.TryGetValue(K, L) or (L.At <> G.At) or (L.VLen <> G.VLen) then Inc(Bad);
+    end;
+    CheckEq(IntToStr(Bad), '0', What + ': every key and its value');
+    CheckEq(IntToStr(Walked), IntToStr(Ref.Count), What + ': the walk sees each key once');
+  end;
+
+begin
+  RandSeed := 4242;
+  M := TKeyMap.Create;
+  Ref := TRef.Create;
+  OpBad := 0;
+  try
+    Check(not M.Has('x') and not M.Remove('x') and (M.CheckMap = ''), 'an empty map');
+    for Round := 1 to 6 do
+    begin
+      for I := 1 to 60000 do
+      begin
+        K := RandKey;
+        if Random(10) < 3 + Round mod 3 * 2 then
+        begin
+          if M.Remove(K) <> Ref.ContainsKey(K) then Inc(OpBad);
+          Ref.Remove(K);
+        end
+        else
+        begin
+          L.At := Random(MaxInt) * Int64(1000);
+          L.VLen := Random(MaxInt);
+          M.Put(K, L);
+          Ref.AddOrSetValue(K, L);
+        end;
+        if M.Has(K) <> Ref.ContainsKey(K) then Inc(OpBad);
+      end;
+      Compare('round ' + IntToStr(Round));
+    end;
+    CheckEq(IntToStr(OpBad), '0', 'Remove and Has agree with a dictionary');
+    { most keys go: the arena is repacked }
+    for Pair in Ref.ToArray do
+      if Random(5) > 0 then
+      begin
+        M.Remove(Pair.Key);
+        Ref.Remove(Pair.Key);
+      end;
+    Compare('after most removed');
+    M.Reserve(500000);
+    Compare('after Reserve');
+    for Pair in Ref.ToArray do
+    begin
+      M.Remove(Pair.Key);
+      Ref.Remove(Pair.Key);
+    end;
+    Compare('emptied');
+    Check(M.MemoryUsed = 0, 'an emptied map lets its memory go');
+    L.At := 7; L.VLen := 3;
+    M.Put('again', L);
+    Check(M.TryGet('again', G) and (G.At = 7) and (M.Count = 1), 'usable again after emptying');
+    Check(not M.TryGet('', G) and not M.Has(StringOfChar('x', 256)), 'no empty or 256-byte key there');
+    { the arena is repacked once most of a large one is dead: its memory goes down }
+    M.Clear;
+    for I := 1 to 100000 do
+    begin
+      L.At := I;
+      M.Put('K' + IntToStr(I), L);
+    end;
+    Cur := M.MemoryUsed;
+    for I := 1 to 80000 do M.Remove('K' + IntToStr(I));
+    Check((M.MemoryUsed < Cur) and (M.CheckMap = '') and (M.Count = 20000) and M.TryGet('K99999', G) and (G.At = 99999),
+          'a mostly dead arena is repacked (' + IntToStr(Cur) + ' -> ' + IntToStr(M.MemoryUsed) + ' bytes)');
+  finally
+    Ref.Free;
+    M.Free;
+  end;
+end;
+
+{ THE SAVED KEY MAP (<file>.mvx): opening from it gives what reading the whole log gives, with
+  the log after it, with changed index definitions, and when it is damaged, stale or missing }
+function SnapDump(Db: TMvEmbeddedDb): string;
+var
+  I, N: LongInt;
+  Ids: string;
+begin
+  Result := '';
+  N := -1;
+  Db.Count('S', N);
+  Result := IntToStr(N);
+  for I := 0 to 9 do
+  begin
+    Ids := '';
+    Db.Find('S', 2, 'c' + IntToStr(I), Ids);
+    Result := Result + '|' + Ids;
+  end;
+  for I := 0 to 6 do
+  begin
+    Ids := '';
+    Db.Find('S', 3, 'd' + IntToStr(I), Ids);     { no index on 3 at first: '' }
+    Result := Result + '|' + Ids;
+  end;
+end;
+
+procedure TestSavedKeyMap(const D27: string);
+var
+  Db: TMvEmbeddedDb;
+  St: TMvStore;
+  Snap, Aside1, Aside2, A, B, C, Ref, V, Ids: string;
+  I, N: LongInt;
+  L: TEntryLoc;
+begin
+  Snap := D27 + '/S.mvx';
+  Db := TMvEmbeddedDb.Create;
+  try
+    CheckSt(Db.Open(D27), MV_OK, 'open db27');
+    Db.CreateFile('S');
+    Db.CreateIndex('S', 2);
+    for I := 1 to 200 do
+      Db.Write('S', IntToStr(I), 'n' + IntToStr(I) + FM + 'c' + IntToStr(I mod 10) + FM + 'd' + IntToStr(I mod 7));
+    Db.Close;
+    Check(FileExists(Snap), 'a clean close saves S.mvx');
+    Aside1 := ReadWhole(Snap);
+    { changes after the first .mvx: index values moved, records deleted and added }
+    CheckSt(Db.Open(D27), MV_OK, 'open db27 from S.mvx');
+    for I := 1 to 50 do
+      Db.Write('S', IntToStr(I), 'm' + IntToStr(I) + FM + 'c' + IntToStr((I + 1) mod 10) + FM + 'd' + IntToStr(I mod 7));
+    for I := 51 to 60 do Db.DeleteRecord('S', IntToStr(I));
+    for I := 201 to 230 do
+      Db.Write('S', IntToStr(I), 'n' + IntToStr(I) + FM + 'c' + IntToStr(I mod 10) + FM + 'd' + IntToStr(I mod 7));
+    Db.Close;
+    CheckSt(Db.Open(D27), MV_OK, 'open db27 from the second S.mvx');
+    A := SnapDump(Db);
+    Db.Close;
+    PutBytes(Snap, Aside1);                     { the first .mvx: the log after it changed 90 records }
+    CheckSt(Db.Open(D27), MV_OK, 'open db27 from an .mvx with log after it');
+    B := SnapDump(Db);
+    Db.Read('S', '7', V);
+    CheckEq(Part(V, FM, 1), 'm7', 'a record changed after the .mvx reads its new value');
+    CheckSt(Db.Read('S', '55', V), MV_NOT_FOUND, 'a record deleted after the .mvx is gone');
+    Db.Close;
+    DeleteFile(Snap);
+    CheckSt(Db.Open(D27), MV_OK, 'open db27 without S.mvx');
+    Ref := SnapDump(Db);
+    Db.Close;
+    CheckEq(Copy(Ref, 1, 4), '220|', '220 records');
+    Ids := '';
+    Db.Open(D27); Db.Find('S', 2, 'c3', Ids); Db.Close;
+    CheckEq(IntToStr(DCount(Ids, FM)), '22', 'c3: 22 records (from 2, 12, ... 42 moved; 52-60 gone)');
+    CheckEq(A, Ref, 'indexes from the .mvx = indexes built from the log');
+    CheckEq(B, Ref, 'indexes from an older .mvx and the log after it = built from the log');
+    { a new index: an .mvx saved without it is not used for indexes }
+    Aside2 := ReadWhole(Snap);
+    Db.Open(D27); Db.CreateIndex('S', 3); Db.Close;
+    DeleteFile(Snap);
+    Db.Open(D27); Ref := SnapDump(Db); Db.Close;
+    Check(Pos('|' + FM, Ref) = 0, 'the index on field 3 finds records');
+    PutBytes(Snap, Aside2);
+    Db.Open(D27); C := SnapDump(Db); Db.Close;
+    CheckEq(C, Ref, 'an .mvx from before CreateIndex: the indexes are built again');
+    Db.Open(D27); C := SnapDump(Db); Db.Close;
+    CheckEq(C, Ref, 'and the .mvx saved then has the new index');
+    { damaged: one byte changed, or cut short }
+    V := ReadWhole(Snap);
+    V[Length(V) div 2] := Chr(Ord(V[Length(V) div 2]) xor $55);
+    PutBytes(Snap, V);
+    Db.Open(D27); C := SnapDump(Db); Db.Close;
+    CheckEq(C, Ref, 'a damaged .mvx is not used');
+    PutBytes(Snap, Copy(ReadWhole(Snap), 1, 100));
+    Db.Open(D27); C := SnapDump(Db); Db.Close;
+    CheckEq(C, Ref, 'a short .mvx is not used');
+    { stale: the log was compacted since (as an older MV Mini would, leaving the .mvx) }
+    Db.Open(D27); CheckSt(Db.Compact('S'), MV_OK, 'compact S'); Db.Close;
+    PutBytes(Snap, Aside2);
+    Db.Open(D27); C := SnapDump(Db); Db.Close;
+    CheckEq(C, Ref, 'an .mvx of the log before it was compacted is not used');
+    { a write of the .mvx cut short leaves a .tmp: removed at open }
+    PutBytes(Snap + '.tmp', 'half');
+    Db.Open(D27); Db.Count('S', N); Db.Close;
+    Check(not FileExists(Snap + '.tmp'), 'a left-over S.mvx.tmp is removed');
+    { DeleteFile takes the .mvx with it; a file made again with the name starts empty }
+    Db.Open(D27);
+    CheckSt(Db.DeleteFile('S'), MV_OK, 'delete S');
+    Check(not FileExists(Snap), 'DeleteFile removes S.mvx');
+    Db.CreateFile('S');
+    N := -1; Db.Count('S', N);
+    CheckEq(IntToStr(N), '0', 'S made again is empty');
+    Db.Close;
+  finally
+    Db.Free;
+  end;
+  { the store: Touched, and no .mvx in the middle of a group }
+  St := TMvStore.Create;
+  try
+    St.UseSnapshot := True;
+    CheckSt(St.Open(D27 + '/T.mvf'), MV_OK, 'open T.mvf');
+    St.Put('a', '1'); St.Put('b', '2'); St.Put('c', '3');
+    Check(St.SaveSnapshot('extra'), 'SaveSnapshot');
+    St.Put('b', '22'); St.Del('c'); St.Put('d', '4');
+    St.Close;
+    CheckSt(St.Open(D27 + '/T.mvf'), MV_OK, 'open T.mvf again');
+    Check(St.FromSnapshot, 'opened from T.mvx');
+    CheckEq(St.SnapExtra, 'extra', 'the engine''s part comes back');
+    CheckEq(IntToStr(St.Count), '3', 'a, b, d');
+    St.Get('b', V); CheckEq(V, '22', 'b''s new value');
+    Check((St.Touched <> nil) and (St.Touched.Count = 3), 'three keys touched after the .mvx');
+    Check(St.Touched.TryGetValue('d', L) and (L.At = -1), 'd was new');
+    Check(St.Touched.TryGetValue('c', L) and (L.At >= 0) and (St.GetAt('c', L, V) = MV_OK) and (V = '3'),
+          'c''s old value is still readable');
+    St.DropSnapState;
+    St.BeginGroup;
+    Check(not St.SaveSnapshot(''), 'no .mvx in the middle of a group');
+    St.EndGroup;
+    St.Close;
+    { a key the log can't read back (empty, or over 255 bytes) is refused, and nothing of it
+      written: the file still saves its .mvx and opens from it }
+    CheckSt(St.Open(D27 + '/U.mvf'), MV_OK, 'open U.mvf');
+    St.Put('a', '1');
+    CheckSt(St.Put(StringOfChar('x', 300), 'long'), MV_BAD_ARGUMENT, 'a 300-byte key refused');
+    CheckSt(St.Put('', 'empty'), MV_BAD_ARGUMENT, 'an empty key refused');
+    CheckEq(IntToStr(St.Count), '1', 'only a stored');
+    Check(St.SaveSnapshot(''), 'the .mvx saved');
+    St.Close;
+    CheckSt(St.Open(D27 + '/U.mvf'), MV_OK, 'open U.mvf again');
+    Check(St.FromSnapshot, 'from its .mvx');
+    St.Get('a', V); CheckEq(V, '1', 'a''s value');
+    St.Close;
+  finally
+    St.Free;
   end;
 end;
 
@@ -1899,6 +2974,79 @@ begin
   end;
 end;
 
+{ OrderSortedIds (Find's one-pass order) gives what SortIdArray gives, on random sets of ids in
+  byte order: numbers of many lengths, numbers with leading zeros, other ids, a mix; and on
+  ids not in byte order }
+procedure TestOrderSortedIds;
+var
+  Seen: specialize TDictionary<string, Byte>;
+  A, B: TStringArray;
+  Round, I, N, Bad, Kind: LongInt;
+  S: string;
+
+  function RandId: string;
+  begin
+    case Random(Kind) of
+      0, 1, 2: Result := IntToStr(Random(1000000));
+      3: Result := IntToStr(Random(100));
+      4: Result := 'C' + IntToStr(Random(5000));
+      5: Result := Chr(97 + Random(26)) + Chr(97 + Random(26));
+      6: Result := 'Zo'#$C3#$AB + IntToStr(Random(50));
+      7: Result := '0' + IntToStr(Random(100));     { a leading zero: the full sort }
+    else
+      Result := IntToStr(Random(10));
+    end;
+  end;
+
+begin
+  RandSeed := 1217;
+  Bad := 0;
+  Seen := specialize TDictionary<string, Byte>.Create;
+  try
+    for Round := 1 to 3000 do
+    begin
+      { kinds 0-3: numbers only; 0-6: no leading zeros; 0-8: everything }
+      case Round mod 3 of
+        0: Kind := 4;
+        1: Kind := 7;
+      else
+        Kind := 9;
+      end;
+      Seen.Clear;
+      N := Random(60);
+      if Round mod 50 = 0 then N := 3000;
+      for I := 1 to N do Seen.AddOrSetValue(RandId, 1);
+      A := nil;
+      SetLength(A, Seen.Count);
+      I := 0;
+      for S in Seen.Keys do
+      begin
+        A[I] := S;
+        Inc(I);
+      end;
+      N := Length(A);
+      if N > 1 then SortStrs(A, 0, N - 1);       { byte order, as an index gives them }
+      if Round mod 97 = 0 then SetLength(A, N + 5);   { room past N, as Find's array has }
+      if (Round mod 89 = 0) and (N > 2) then
+      begin
+        S := A[0]; A[0] := A[N - 1]; A[N - 1] := S;  { not in byte order }
+      end;
+      B := Copy(A, 0, Length(A));
+      OrderSortedIds(A, N);
+      SortIdArray(B, N);
+      for I := 0 to N - 1 do
+        if A[I] <> B[I] then
+        begin
+          Inc(Bad);
+          Break;
+        end;
+    end;
+  finally
+    Seen.Free;
+  end;
+  CheckEq(IntToStr(Bad), '0', 'OrderSortedIds = SortIdArray (3,000 random sets)');
+end;
+
 { the id order: numbers by number, leading zeros ignored (then plain order), numbers first }
 procedure TestIdOrder;
 begin
@@ -1911,6 +3059,7 @@ begin
   Check(IdLess('99', 'A1'), 'numbers before other ids');
   Check(IdLess('A10', 'A9'), 'other ids in plain order');
   Check(not IdLess('5', '5'), 'an id is not before itself');
+  TestOrderSortedIds;
 end;
 
 { one-file transactions are a group in the log: a group cut short by a crash leaves nothing }
@@ -2489,6 +3638,13 @@ begin
     TestJournal(Tmp + '/db3');
     TestDamage(Tmp + '/db5');
     TestNewerFormat(Tmp + '/db6');
+    TestSavedKeyMap(Tmp + '/db27');
+    TestPackedTree;
+    TestKeyMap;
+    TestFindDistinct(Tmp + '/db28');
+    TestFindCount(Tmp + '/db29');
+    TestIndexDiff(Tmp + '/db30');
+    TestDamagedRecord(Tmp + '/db31');
 {$IFDEF WINDOWS}
     TestWindowsLinks(Tmp + '\db26');
 {$ENDIF}

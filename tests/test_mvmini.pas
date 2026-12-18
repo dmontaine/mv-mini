@@ -296,7 +296,7 @@ begin
   Db := TMvDatabase.Create;
   Db2 := TMvDatabase.Create;
   EqN(Db.ConnectTo(Where, TOKEN), MV_OK, 'ConnectTo ' + Db.LastError);
-  Eq(Db.ServerVersion, '0.2.1', 'ServerVersion');
+  Eq(Db.ServerVersion, '0.3.0', 'ServerVersion');
   EqN(Db.CreateFile('C'), MV_OK, 'CreateFile');
   EqN(Db.CreateFile('C'), MV_FILE_EXISTS, 'CreateFile twice');
   EqN(Db.Write('C', '1', 'Ann Lee' + FM + 'Paris' + VM + 'Lyon'), MV_OK, 'Write');
@@ -397,6 +397,15 @@ begin
   EqN(DCount(Ids, FM), 5, 'FindRange');
   Db.FindPrefix('P', 2, 'City', Ids);
   EqN(DCount(Ids, FM), 30, 'FindPrefix');
+  EqN(Db.CountFind('P', 2, 'City1', N), MV_OK, 'CountFind');
+  EqN(N, 10, 'CountFind''s count');
+  Db.CountRange('P', 3, '18005', '18009', N);
+  EqN(N, 5, 'CountRange');
+  Db.CountPrefix('P', 2, 'City', N);
+  EqN(N, 30, 'CountPrefix');
+  EqN(Db.CountFind('P', 2, 'Nowhere', N), MV_OK, 'CountFind of nothing: MV_OK');
+  EqN(N, 0, 'and 0');
+  EqN(Db.CountFind('P', 1, 'x', N), MV_NO_INDEX, 'CountFind with no index');
   Db.IndexConversion('P', 3, R);
   Eq(R, 'N', 'IndexConversion');
   Db.SelectAll('P', Ids);

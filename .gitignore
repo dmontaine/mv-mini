@@ -21,6 +21,7 @@ book/Using-MV-Mini.html
 # database folders and files left by running things in the tree
 *.mvf
 *.mvj
+*.mvx
 *.sock
 mvmini.lock
 *-data/

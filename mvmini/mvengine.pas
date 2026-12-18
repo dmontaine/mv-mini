@@ -13,6 +13,7 @@
                         _sequences (names that can never be file names)
       _journal.mvj      only while a transaction of several writes is being stored
       <FILE>.mvf        one per file
+      <FILE>.mvx        its key map and indexes, saved at a clean close (a cache: see SAVED INDEXES)
 
   FILE NAMES are case-sensitive, but CreateFile refuses (MV_BAD_NAME) one that differs only in
   case from a file there is, and one Windows keeps for a device: on Windows two such files would
@@ -39,7 +40,9 @@
   session's locks go when it ends.
 
   INDEXES are kept in memory in key order, rebuilt from the data when a file is opened, and
-  updated by every write, so they can never be out of step with the records.  An index on a
+  updated by every write, so they can never be out of step with the records.  A clean close
+  saves them with the file's key map in <FILE>.mvx, and opening loads them from there when the
+  .mvx still matches the file and its index definitions (SAVED INDEXES).  An index on a
   field holds every value and subvalue of it (empty ones excepted).
 
   TRANSACTIONS buffer a session's writes until Commit.  Commit checks every write (locks,
@@ -102,7 +105,7 @@ unit MvEngine;
 
 interface
 
-uses SysUtils, Classes, MvMini, Generics.Collections, AVL_Tree, MvStore;
+uses SysUtils, Classes, MvMini, Generics.Collections, MvStore, MvBTree;
 {$WARN 4046 OFF}   { again: compiling a used unit resets it }
 
 type
@@ -123,28 +126,29 @@ type
 
   { ---- the engine's own types ---- }
 
-  { An ordered set of strings in byte order: an AVL tree whose nodes hold the strings themselves (each node's Data is an
-    AnsiString reference, counted by hand). }
-  { An AVL tree of AnsiStrings (in node.Data, a counted reference) with a one-descent insert.
-    Each tree has a node manager of its own (FPC's default is the global NodeMemManager, which
-    is not thread-safe): so a tree is safe wherever its owner is -- here under the engine's
-    mutex -- whatever other trees in the process do. }
-  TKeyTree = class(TAVLTree)
-  public
-    function AddKey(const K: string): Boolean;  { False: K was there already }
-    function FindKey(const K: string): TAVLTreeNode;
-  end;
-
+  { The ordered set of index entries: a B+tree of packed pages (unit MvBTree). }
   TIndexTree = class
   private
-    FTree: TKeyTree;
+    FTree: TPackedTree;
   public
     constructor Create;
     destructor Destroy; override;
-    procedure Put(const K: string);
-    procedure Remove(const K: string);
-    { the node of the smallest key >= K, or nil }
-    function Ceiling(const K: string): TAVLTreeNode;
+    function Put(const K: string): Boolean;      { False: K was there already }
+    function Remove(const K: string): Boolean;   { False: K was not there }
+    function PutRaw(P: PByte; N: LongInt): Boolean;   { the same, for N bytes at P (not in the tree) }
+    function RemoveRaw(P: PByte; N: LongInt): Boolean;
+    { the smallest key >= K (not Valid when there is none) }
+    function Ceiling(const K: string): TBtCursor;
+    { how many keys are < K; and in [Lo, Hi) (one descent each, from the pages' counts) }
+    function Rank(const K: string): SizeInt;
+    function CountBetween(const Lo, Hi: string): SizeInt;   { Hi '': to the end }
+    procedure Clear;
+    function Count: SizeInt;
+    function MemoryUsed: Int64;
+    { THE SAVED INDEXES: every key in order, as count(4) then len(4) key each (KeysBlob); and
+      back into an empty tree (LoadKeys: False, and the tree empty, unless whole and in order) }
+    function KeysBlob: string;
+    function LoadKeys(P: PByte; Len: SizeInt): Boolean;
   end;
 
   TStrIntMap = specialize TDictionary<string, LongInt>;
@@ -159,6 +163,10 @@ type
     Store: TMvStore;
     IdxFields: array of LongInt;
     IdxConv: TStringArray;
+    { for each index, how many records have two or more entries in it (two values that differ
+      after the conversion); -1: not known yet (indexes loaded from an .mvx), worked out when
+      FindCount first needs it.  While it is 0 a count of a range is the count of its entries. }
+    IdxMulti: array of LongInt;
     { every index of the file in one ordered set, one entry per record and value:
           str( field ) & chr( 0 ) & value & chr( 0 ) & id
       so adding or removing one is one tree operation, however many records share the value.
@@ -175,6 +183,7 @@ type
     SortedEdits: LongInt;                       { edits in place since the list was last used }
     Joined: string;                             { Sorted, as SelectAll's FM list (when JoinedOk) }
     JoinedOk: Boolean;
+    SnapDefs: string;                           { the index definitions the .mvx on the disk holds }
     constructor Create;
     destructor Destroy; override;
   end;
@@ -215,6 +224,21 @@ type
   { opaque pthread objects (glibc x86-64 sizes are 40 and 48 bytes) }
   TPMutex = record Space: array[0..7] of QWord; end;
   TPCond = record Space: array[0..7] of QWord; end;
+
+  { an id list built by appending (JoinAdd, in the implementation) }
+  TIdJoin = record
+    Buf: string;
+    Len: SizeInt;
+  end;
+
+  { the ids a FindRange or FindPrefix has listed so far (SeenAdd, in the implementation) }
+  TIdSeen = record
+    Off, Len: array of LongInt;                  { where the id is in the list (1-based), its length }
+    Gen: array of LongWord;                      { the call that filled the slot }
+    Cur: LongWord;                               { this call }
+    Mask: LongWord;                              { slots - 1 }
+    Count, LastCount: LongInt;
+  end;
 
   TEngine = class
   public
@@ -283,6 +307,9 @@ type
     function Find(const AFile: string; F: LongInt; const Value: string; var Result_: string): LongInt;
     function FindRange(const AFile: string; F: LongInt; const Lo, Hi: string; var Result_: string): LongInt;
     function FindPrefix(const AFile: string; F: LongInt; const Prefix: string; var Result_: string): LongInt;
+    { how many records Find (Kind 'V', A the value), FindRange ('R', A to B) or FindPrefix ('P',
+      A the prefix) would list, without listing them; 0 is no error }
+    function FindCount(const AFile: string; F: LongInt; const Kind, A, B: string; var N: LongInt): LongInt;
 
     function DefineField(const AFile, Nm: string; F: LongInt; const OConv_, IConv_, Desc: string): LongInt;
     function RemoveField(const AFile, Nm: string): LongInt;
@@ -329,6 +356,8 @@ type
     FCatalog: TMvStore;
     FFiles: TFileMap;
     FLocks: TStrIntMap;                         { file & chr( 0 ) & id -> the session holding it }
+    FSeen: TIdSeen;                              { FindRange's and FindPrefix's ids so far (see TIdSeen) }
+    FKeyBuf: string;                             { an index key being built (IndexKey), reused }
     FShared: TStrStrMap;                        { file & chr( 0 ) & id -> sessions sharing it, FM between }
     FFileLocks: TStrIntMap;                     { file -> the session holding the whole file }
     FTxns: TTxnMap;
@@ -352,6 +381,9 @@ type
     FAuditNext: Int64;
     FHooks: TObject;                            { this engine's own hooks (a THookSet) }
 
+    procedure AddIdOnce(var Join: TIdJoin; P: PByte; N: LongInt);
+    function IndexMulti(Fsp: TFileState; I: LongInt): LongInt;
+    function CountIds(Fsp: TFileState; F: LongInt; const Lo, Hi: string): LongInt;
     function Fail(St: LongInt; const Msg: string): LongInt;
     function FailStop(const Why: string): LongInt;
     function SyncFolder: LongInt;
@@ -371,8 +403,13 @@ type
     function SharedByOthers(Sid: LongInt; const Key: string): Boolean;
     procedure ApplySync(Fsp: TFileState);
     procedure IndexRecord(Fsp: TFileState; I: LongInt; const Id, Rec: string; Adding: Boolean);
-    procedure IndexAll(Fsp: TFileState; I: LongInt);
+    procedure IndexChange(Fsp: TFileState; I: LongInt; const Id, OldFld, NewFld: string);
+    procedure IndexKey(Fsp: TFileState; const Pre, V, Id: string; Adding: Boolean);
+    function IndexAll(Fsp: TFileState; I: LongInt): LongInt;
     function IndexOf(Fsp: TFileState; F: LongInt): LongInt;
+    function IndexDefs(Fsp: TFileState): string;
+    function LoadSavedIndexes(Fsp: TFileState): Boolean;
+    procedure SaveSnapshot(Fsp: TFileState);
     procedure Audit(Sid: LongInt; const Op, AFile, Id: string);
     procedure Notify(Sid: LongInt; const AFile, Id, Op: string);
     function WriteJournal(T: TTxn; const Finals: array of TPending; const Has: array of Boolean): LongInt;
@@ -395,6 +432,10 @@ function RegisterHook(const AFile: string; Before: TMvBeforeWrite; After: TMvAft
 function RemoveHook(const AFile: string): LongInt;
 { SelectAll's order: numeric ids by number, then the rest }
 function IdLess(const A, B: string): Boolean;
+{ A[0..N-1] into SelectAll's order: SortIdArray from any order; OrderSortedIds from byte order
+  (as an index gives the ids of one value), in one pass when it can }
+procedure SortIdArray(var A: TStringArray; N: LongInt);
+procedure OrderSortedIds(var A: TStringArray; N: LongInt);
 { True for a name Windows keeps for a device, in any case and whatever follows a '.': CON, PRN,
   AUX, NUL, COM1-COM9, LPT1-LPT9 (CON.X too) }
 function IsDeviceName(const Nm: string): Boolean;
@@ -627,6 +668,144 @@ begin
     List := List + FM + Id
   else
     List := Id;
+end;
+
+{ An id list built by appending, in a buffer that doubles as it fills: AddId copies the whole
+  list at every id, which for the thousands of ids of a Find is most of its time. }
+
+procedure JoinAdd(var J: TIdJoin; const Id: string);
+var
+  Need, Cap: SizeInt;
+begin
+  Need := J.Len + 1 + Length(Id);
+  if Need > Length(J.Buf) then
+  begin
+    Cap := Length(J.Buf) * 2;
+    if Cap < Need then Cap := Need;
+    if Cap < 256 then Cap := 256;
+    SetLength(J.Buf, Cap);
+  end;
+  if J.Len > 0 then
+  begin
+    J.Buf[J.Len + 1] := FM;
+    Inc(J.Len);
+  end;
+  if Length(Id) > 0 then Move(PChar(Id)^, J.Buf[J.Len + 1], Length(Id));
+  J.Len := J.Len + Length(Id);
+end;
+
+procedure JoinAddBytes(var J: TIdJoin; P: PByte; N: LongInt);
+var
+  Need, Cap: SizeInt;
+begin
+  Need := J.Len + 1 + N;
+  if Need > Length(J.Buf) then
+  begin
+    Cap := Length(J.Buf) * 2;
+    if Cap < Need then Cap := Need;
+    if Cap < 256 then Cap := 256;
+    SetLength(J.Buf, Cap);
+  end;
+  if J.Len > 0 then
+  begin
+    J.Buf[J.Len + 1] := FM;
+    Inc(J.Len);
+  end;
+  if N > 0 then Move(P^, J.Buf[J.Len + 1], N);
+  J.Len := J.Len + N;
+end;
+
+{ Which ids a FindRange or FindPrefix has already put in its list, so each goes in once.  A
+  hash table of the ids' places in the list (no copies), kept by the engine from call to call:
+  a slot is in use only if its stamp is this call's, so a new call starts with no clearing and
+  no allocation.  A table made large by one big range is let go at the next small one. }
+procedure SeenSize(var S: TIdSeen; Slots: LongWord);
+begin
+  S.Off := nil;
+  S.Len := nil;
+  S.Gen := nil;
+  SetLength(S.Off, Slots);
+  SetLength(S.Len, Slots);
+  SetLength(S.Gen, Slots);                       { zeros: no call's stamp (Cur starts at 1) }
+  S.Mask := Slots - 1;
+  S.Cur := 1;
+end;
+
+procedure SeenStart(var S: TIdSeen);
+begin
+  if (Length(S.Gen) = 0) or ((Length(S.Gen) > 65536) and (S.LastCount * 16 < Length(S.Gen))) then
+    SeenSize(S, 1024)
+  else if S.Cur = High(LongWord) then
+    SeenSize(S, Length(S.Gen))
+  else
+    Inc(S.Cur);
+  S.Count := 0;
+end;
+
+procedure SeenDone(var S: TIdSeen);
+begin
+  S.LastCount := S.Count;
+end;
+
+function SeenHash(P: PByte; N: LongInt): LongWord; inline;
+var
+  I: LongInt;
+begin
+  Result := 2166136261;
+  for I := 0 to N - 1 do Result := (Result xor P[I]) * 16777619;
+  Result := Result xor (Result shr 15);
+end;
+
+{ True, and Off/N recorded, if the id at Off (N bytes) in Buf is not in the set yet }
+function SeenAdd(var S: TIdSeen; const Buf: string; Off, N: LongInt): Boolean;
+var
+  I, J, Old: LongWord;
+  P: PByte;
+  OOff, OLen, OGen: array of LongInt;
+  OCur: LongWord;
+  K: LongInt;
+begin
+  P := PByte(Buf) + Off - 1;
+  I := SeenHash(P, N) and S.Mask;
+  while S.Gen[I] = S.Cur do
+  begin
+    if (S.Len[I] = N) and ((N = 0) or (CompareByte(Buf[S.Off[I]], P^, N) = 0)) then Exit(False);
+    I := (I + 1) and S.Mask;
+  end;
+  S.Gen[I] := S.Cur;
+  S.Off[I] := Off;
+  S.Len[I] := N;
+  Inc(S.Count);
+  if S.Count * 2 > Length(S.Gen) then
+  begin
+    { half full: twice the slots, this call's entries moved over }
+    OOff := Copy(S.Off);
+    OLen := Copy(S.Len);
+    OGen := nil;
+    SetLength(OGen, Length(S.Gen));
+    OCur := S.Cur;
+    for K := 0 to High(S.Gen) do OGen[K] := LongInt(S.Gen[K] = OCur);
+    Old := Length(S.Gen);
+    SeenSize(S, Old * 2);
+    for J := 0 to Old - 1 do
+      if OGen[J] <> 0 then
+      begin
+        I := SeenHash(PByte(Buf) + OOff[J] - 1, OLen[J]) and S.Mask;
+        while S.Gen[I] = S.Cur do I := (I + 1) and S.Mask;
+        S.Gen[I] := S.Cur;
+        S.Off[I] := OOff[J];
+        S.Len[I] := OLen[J];
+      end;
+  end;
+  Result := True;
+end;
+
+function JoinDone(var J: TIdJoin): string;
+begin
+  SetLength(J.Buf, J.Len);
+  Result := J.Buf;
+  J.Buf := '';
+  J.Len := 0;
 end;
 
 { The record id at the end of an index key whose value starts at byte ValueStart. }
@@ -863,6 +1042,74 @@ begin
   end;
 end;
 
+{ From byte order to SelectAll's order (IdLess) in one pass.  In byte order, the ids that are
+  not numbers are already in IdLess's order among themselves, and so are numbers of the same
+  length without a leading zero.  So: numbers first, by length (a stable counting pass keeps
+  each length's byte order), then the rest as they were.  A number with a leading zero (07),
+  or input that is not in byte order after all, takes SortIdArray. }
+procedure OrderSortedIds(var A: TStringArray; N: LongInt);
+const
+  MAX_LEN = 256;
+var
+  Cnt: array[0..MAX_LEN] of LongInt;
+  Num: array of Boolean;
+  Outp: TStringArray;
+  I, L, NNum, At, Rest: LongInt;
+  S: string;
+begin
+  if N < 2 then Exit;
+  FillChar(Cnt, SizeOf(Cnt), 0);
+  Num := nil;
+  SetLength(Num, N);
+  NNum := 0;
+  for I := 0 to N - 1 do
+  begin
+    S := A[I];
+    L := Length(S);
+    if (I > 0) and (ByteCmp(A[I - 1], S) >= 0) then
+    begin
+      SortIdArray(A, N);                         { not in byte order: no shortcut }
+      Exit;
+    end;
+    Num[I] := AllDigits(S);
+    if Num[I] then
+    begin
+      if ((L > 1) and (S[1] = '0')) or (L > MAX_LEN) then
+      begin
+        SortIdArray(A, N);                       { a leading zero: 07 sorts by its number }
+        Exit;
+      end;
+      Inc(Cnt[L]);
+      Inc(NNum);
+    end;
+  end;
+  if (NNum = 0) or (NNum = N) and (Cnt[Length(A[0])] = N) then Exit;   { already in order }
+  { where each length starts, then the rest after the numbers }
+  At := 0;
+  for L := 0 to MAX_LEN do
+  begin
+    I := Cnt[L];
+    Cnt[L] := At;
+    At := At + I;
+  end;
+  Rest := NNum;
+  Outp := nil;
+  SetLength(Outp, N);
+  for I := 0 to N - 1 do
+    if Num[I] then
+    begin
+      L := Length(A[I]);
+      Outp[Cnt[L]] := A[I];
+      Inc(Cnt[L]);
+    end
+    else
+    begin
+      Outp[Rest] := A[I];
+      Inc(Rest);
+    end;
+  for I := 0 to N - 1 do A[I] := Outp[I];
+end;
+
 { ------------------------------------------------------------------ SelectAll's sorted ids }
 
 const
@@ -1092,133 +1339,130 @@ end;
 
 { ------------------------------------------------------------------ TIndexTree }
 
-{ lets go of the reference a node held }
-procedure DropRef(P: Pointer);
-var
-  S: AnsiString;
-begin
-  S := '';
-  Pointer(S) := P;                              { S's end of scope lets it go }
-end;
-
-function CompareIndexKeys(Item1, Item2: Pointer): LongInt;
-begin
-  Result := ByteCmp(AnsiString(Item1), AnsiString(Item2));
-end;
-
-function TKeyTree.AddKey(const K: string): Boolean;
-var
-  N, Parent: TAVLTreeNode;
-  C: LongInt;
-  P: Pointer;
-begin
-  { one descent: where it ends is where the new node goes (TAVLTree.Add would descend again) }
-  Parent := nil;
-  C := 0;
-  N := FRoot;
-  while N <> nil do
-  begin
-    C := ByteCmp(K, AnsiString(N.Data));
-    if C = 0 then Exit(False);
-    Parent := N;
-    if C < 0 then N := N.Left else N := N.Right;
-  end;
-  N := NewNode;
-  P := nil;
-  AnsiString(P) := K;                           { the node holds a reference }
-  N.Data := P;
-  N.Left := nil;
-  N.Right := nil;
-  N.Parent := Parent;
-  N.Balance := 0;
-  Inc(FCount);
-  if Parent = nil then
-  begin
-    FRoot := N;
-    NodeAdded(N);
-  end
-  else
-  begin
-    if C < 0 then Parent.Left := N else Parent.Right := N;
-    NodeAdded(N);
-    BalanceAfterInsert(N);
-  end;
-  Result := True;
-end;
-
-function TKeyTree.FindKey(const K: string): TAVLTreeNode;
-var
-  C: LongInt;
-begin
-  Result := FRoot;
-  while Result <> nil do
-  begin
-    C := ByteCmp(K, AnsiString(Result.Data));
-    if C = 0 then Exit;
-    if C < 0 then Result := Result.Left else Result := Result.Right;
-  end;
-end;
-
 constructor TIndexTree.Create;
 begin
   inherited Create;
-  FTree := TKeyTree.Create(@CompareIndexKeys);
-  { a node manager of its own, freed with the tree (see TKeyTree) }
-  FTree.SetNodeManager(TAVLTreeNodeMemManager.Create, True);
+  FTree := TPackedTree.Create;
 end;
 
 destructor TIndexTree.Destroy;
-var
-  N: TAVLTreeNode;
 begin
-  N := FTree.FindLowest;
-  while N <> nil do
-  begin
-    DropRef(N.Data);
-    N.Data := nil;
-    N := N.Successor;
-  end;
-  FTree.Clear;
   FTree.Free;
   inherited Destroy;
 end;
 
-procedure TIndexTree.Put(const K: string);
+function TIndexTree.Put(const K: string): Boolean;
 begin
-  FTree.AddKey(K);
+  Result := FTree.Add(K);
 end;
 
-procedure TIndexTree.Remove(const K: string);
+function TIndexTree.Remove(const K: string): Boolean;
+begin
+  Result := FTree.Remove(K);
+end;
+
+function TIndexTree.PutRaw(P: PByte; N: LongInt): Boolean;
+begin
+  Result := FTree.AddRaw(P, N);
+end;
+
+function TIndexTree.RemoveRaw(P: PByte; N: LongInt): Boolean;
+begin
+  Result := FTree.RemoveRaw(P, N);
+end;
+
+function TIndexTree.Rank(const K: string): SizeInt;
+begin
+  Result := FTree.Rank(K);
+end;
+
+function TIndexTree.CountBetween(const Lo, Hi: string): SizeInt;
+begin
+  if Length(Hi) = 0 then Result := FTree.Count else Result := FTree.Rank(Hi);   { '': to the end }
+  Result := Result - FTree.Rank(Lo);
+  if Result < 0 then Result := 0;
+end;
+
+function TIndexTree.Ceiling(const K: string): TBtCursor;
+begin
+  Result := FTree.Ceiling(K);
+end;
+
+procedure TIndexTree.Clear;
+begin
+  FTree.Clear;
+end;
+
+function TIndexTree.Count: SizeInt;
+begin
+  Result := FTree.Count;
+end;
+
+function TIndexTree.MemoryUsed: Int64;
+begin
+  Result := FTree.MemoryUsed;
+end;
+
+function TIndexTree.KeysBlob: string;
 var
-  N: TAVLTreeNode;
-  P: Pointer;
+  C: TBtCursor;
+  Size, At, L: SizeInt;
+  P: PByte;
+  K: string;
 begin
-  N := FTree.FindKey(K);
-  if N = nil then Exit;
-  P := N.Data;
-  FTree.Delete(N);
-  DropRef(P);
+  Size := 4;
+  C := FTree.First;
+  while C.Valid do
+  begin
+    Size := Size + 4 + Length(C.Key);
+    C.Next;
+  end;
+  Result := '';
+  SetLength(Result, Size);
+  P := PByte(Result);
+  Move(PChar(MkL(FTree.Count))^, P^, 4);
+  At := 4;
+  C := FTree.First;
+  while C.Valid do
+  begin
+    K := C.Key;
+    L := Length(K);
+    Move(PChar(MkL(L))^, P[At], 4);
+    if L > 0 then Move(PByte(K)^, P[At + 4], L);
+    At := At + 4 + L;
+    C.Next;
+  end;
 end;
 
-function TIndexTree.Ceiling(const K: string): TAVLTreeNode;
+function TIndexTree.LoadKeys(P: PByte; Len: SizeInt): Boolean;
 var
-  N: TAVLTreeNode;
+  Keys: TStringArray;
+  Cnt, I, L: SizeInt;
+  At: SizeInt;
+  S: string;
 begin
-  Result := nil;
-  N := FTree.Root;
-  while N <> nil do
-    if ByteCmp(AnsiString(N.Data), K) < 0 then
-      N := N.Right
-    else
-    begin
-      Result := N;
-      N := N.Left;
-    end;
-end;
-
-function NodeKey(N: TAVLTreeNode): string; inline;
-begin
-  Result := AnsiString(N.Data);
+  Result := False;
+  Clear;
+  if Len < 4 then Exit;
+  SetString(S, PChar(P), 4);
+  Cnt := CvL(S, 1);
+  if (Cnt < 0) or (Cnt > (Len - 4) div 4) then Exit;
+  Keys := nil;
+  SetLength(Keys, Cnt);
+  At := 4;
+  for I := 0 to Cnt - 1 do
+  begin
+    if At + 4 > Len then Exit;
+    SetString(S, PChar(P + At), 4);
+    L := CvL(S, 1);
+    if (L < 0) or (At + 4 + L > Len) then Exit;
+    SetString(Keys[I], PChar(P + At + 4), L);
+    if (I > 0) and (ByteCmp(Keys[I - 1], Keys[I]) >= 0) then Exit;
+    At := At + 4 + L;
+  end;
+  if At <> Len then Exit;
+  FTree.BuildSorted(Keys, Cnt);
+  Result := True;
 end;
 
 { ------------------------------------------------------------------ TFileState, TTxn }
@@ -1454,6 +1698,8 @@ begin
   pthread_mutex_unlock(@FFlushMx);
   for Fs in FFiles.Values do
   begin
+    { SAVED INDEXES: not after a fail-stop, when the indexes may be out of step with the log }
+    if Ok and not Failed then SaveSnapshot(Fs);
     Fs.Store.Close;
     Fs.Free;
   end;
@@ -1683,6 +1929,7 @@ begin
   Fsp.MaxBytes := ValInt_(Part(Cat, FM, CAT_MAXBYTES));
   Fsp.MaxRecs := ValInt_(Part(Cat, FM, CAT_MAXRECS));
   ApplySync(Fsp);
+  Fsp.Store.UseSnapshot := True;
   { a file marked as having its .mvf must have it; one from 0.2.0 (made on first use) may not yet }
   Marked := Part(Cat, FM, CAT_HASDATA) = '1';
   St := Fsp.Store.Open(FDir + '/' + Nm + '.mvf', not Marked);
@@ -1700,19 +1947,35 @@ begin
   NI := DCount(Ix, VM);
   SetLength(Fsp.IdxFields, NI);
   SetLength(Fsp.IdxConv, NI);
+  SetLength(Fsp.IdxMulti, NI);
   for I := 1 to NI do
   begin
     Fsp.IdxFields[I - 1] := ValInt_(Part(Ix, VM, I));
     Fsp.IdxConv[I - 1] := Extract(Cat, CAT_IXCONV, I);
+    Fsp.IdxMulti[I - 1] := 0;
   end;
-  { every index in one pass, each record read once }
+  { the indexes saved with the key map (see SAVED INDEXES), else every index in one pass, each
+    record read once }
+  Fsp.SnapDefs := #255;                          { matches no definitions: the next close saves }
+  if Fsp.Store.FromSnapshot and LoadSavedIndexes(Fsp) then
+    NI := 0;
+  Fsp.Store.DropSnapState;
   if NI > 0 then
   begin
     Keys := Fsp.Store.KeyList;
     Rec := '';
     for J := 0 to High(Keys) do
     begin
-      if Fsp.Store.Get(Keys[J], Rec) <> MV_OK then Continue;
+      St := Fsp.Store.Get(Keys[J], Rec);
+      if St <> MV_OK then
+      begin
+        { a damaged record (from an .mvx whose indexes did not fit): an index without it
+          would answer wrong, so the file is refused, as when its log is read at open }
+        LastMsg := Fsp.Store.LastMsg;
+        Fsp.Free;
+        Fsp := nil;
+        Exit(St);
+      end;
       for I := 0 to NI - 1 do
         IndexRecord(Fsp, I, Keys[J], Rec, True);
     end;
@@ -1721,26 +1984,180 @@ begin
   Result := MV_OK;
 end;
 
-procedure TEngine.IndexRecord(Fsp: TFileState; I: LongInt; const Id, Rec: string; Adding: Boolean);
-var
-  F, J: LongInt;
-  Conv, Pre, Suf: string;
-  Vals: TStringArray;
+{ True when a field holds more than one value (a value or subvalue mark) }
+function SeveralValues(const Fld: string): Boolean; inline;
 begin
-  F := Fsp.IdxFields[I];
-  Conv := Fsp.IdxConv[I];
-  Vals := LeafValues(Part(Rec, FM, F));
-  if Length(Vals) = 0 then Exit;
-  Pre := IStr(F) + #0;
-  Suf := #0 + Id;
-  for J := 0 to High(Vals) do
-    if Adding then
-      Fsp.Idx.Put(Pre + IndexValue(Conv, Vals[J]) + Suf)
-    else
-      Fsp.Idx.Remove(Pre + IndexValue(Conv, Vals[J]) + Suf);
+  Result := (IndexByte(PChar(Fld)^, Length(Fld), Ord(VM)) >= 0) or
+            (IndexByte(PChar(Fld)^, Length(Fld), Ord(SVM)) >= 0);
 end;
 
-procedure TEngine.IndexAll(Fsp: TFileState; I: LongInt);
+{ Sorts A in byte order (ByteCmp): by insertion when short, as a field's values mostly are,
+  else a merge sort, so that a field of many values is n log n. }
+procedure SortBytes(var A: TStringArray);
+var
+  Tmp: TStringArray;
+
+  procedure MergeSort(Lo, Hi: LongInt);
+  var
+    Mid, I, J, K: LongInt;
+    T: string;
+  begin
+    if Hi - Lo < 16 then
+    begin
+      for I := Lo + 1 to Hi do
+      begin
+        T := A[I];
+        J := I - 1;
+        while (J >= Lo) and (ByteCmp(A[J], T) > 0) do
+        begin
+          A[J + 1] := A[J];
+          Dec(J);
+        end;
+        A[J + 1] := T;
+      end;
+      Exit;
+    end;
+    Mid := (Lo + Hi) div 2;
+    MergeSort(Lo, Mid);
+    MergeSort(Mid + 1, Hi);
+    if ByteCmp(A[Mid], A[Mid + 1]) <= 0 then Exit;
+    for I := Lo to Mid do Tmp[I] := A[I];
+    I := Lo;
+    J := Mid + 1;
+    K := Lo;
+    while (I <= Mid) and (J <= Hi) do
+    begin
+      if ByteCmp(A[J], Tmp[I]) < 0 then
+      begin
+        A[K] := A[J];
+        Inc(J);
+      end
+      else
+      begin
+        A[K] := Tmp[I];
+        Inc(I);
+      end;
+      Inc(K);
+    end;
+    while I <= Mid do
+    begin
+      A[K] := Tmp[I];
+      Inc(I);
+      Inc(K);
+    end;
+  end;
+
+begin
+  if Length(A) < 2 then Exit;
+  Tmp := nil;
+  if Length(A) > 16 then SetLength(Tmp, Length(A));
+  MergeSort(0, High(A));
+end;
+
+{ the different index values of a field's values, in byte order }
+function IndexValues(const Conv, Fld: string): TStringArray;
+var
+  Vals: TStringArray;
+  I, N: LongInt;
+begin
+  Vals := LeafValues(Fld);
+  for I := 0 to High(Vals) do Vals[I] := IndexValue(Conv, Vals[I]);
+  SortBytes(Vals);
+  N := 0;                                        { two values may convert to one }
+  for I := 0 to High(Vals) do
+    if (N = 0) or (Vals[I] <> Vals[N - 1]) then
+    begin
+      Vals[N] := Vals[I];
+      Inc(N);
+    end;
+  SetLength(Vals, N);
+  Result := Vals;
+end;
+
+{ Puts in or takes out the index entry Pre & V & chr( 0 ) & Id, built in FKeyBuf (no new string). }
+procedure TEngine.IndexKey(Fsp: TFileState; const Pre, V, Id: string; Adding: Boolean);
+var
+  N, At: LongInt;
+  P: PChar;
+begin
+  N := Length(Pre) + Length(V) + 1 + Length(Id);
+  if Length(FKeyBuf) < N then SetLength(FKeyBuf, N + 64);
+  P := PChar(FKeyBuf);
+  Move(PChar(Pre)^, P^, Length(Pre));
+  At := Length(Pre);
+  if Length(V) > 0 then Move(PChar(V)^, P[At], Length(V));
+  At := At + Length(V);
+  P[At] := #0;
+  if Length(Id) > 0 then Move(PChar(Id)^, P[At + 1], Length(Id));
+  if Adding then Fsp.Idx.PutRaw(PByte(P), N) else Fsp.Idx.RemoveRaw(PByte(P), N);
+end;
+
+{ Index I's entries for record Id changed from those of field value OldFld to those of NewFld
+  ('' for none): only the entries that differ go out and in.  Keeps IdxMulti (how many records
+  have two or more entries) up to date. }
+procedure TEngine.IndexChange(Fsp: TFileState; I: LongInt; const Id, OldFld, NewFld: string);
+var
+  Conv, Pre, OV, NV: string;
+  Olds, News: TStringArray;
+  A, B, C: LongInt;
+begin
+  Conv := Fsp.IdxConv[I];
+  Pre := IStr(Fsp.IdxFields[I]) + #0;
+  if not SeveralValues(OldFld) and not SeveralValues(NewFld) then
+  begin
+    { one value or none on each side: the usual case, with no lists }
+    OV := '';
+    NV := '';
+    if Length(OldFld) > 0 then OV := IndexValue(Conv, OldFld);
+    if Length(NewFld) > 0 then NV := IndexValue(Conv, NewFld);
+    if (Length(OldFld) > 0) and (Length(NewFld) > 0) and (OV = NV) then Exit;
+    if Length(OldFld) > 0 then IndexKey(Fsp, Pre, OV, Id, False);
+    if Length(NewFld) > 0 then IndexKey(Fsp, Pre, NV, Id, True);
+    Exit;
+  end;
+  Olds := IndexValues(Conv, OldFld);
+  News := IndexValues(Conv, NewFld);
+  A := 0;
+  B := 0;
+  while (A < Length(Olds)) or (B < Length(News)) do
+  begin
+    if A >= Length(Olds) then C := 1
+    else if B >= Length(News) then C := -1
+    else C := ByteCmp(Olds[A], News[B]);
+    if C < 0 then
+    begin
+      IndexKey(Fsp, Pre, Olds[A], Id, False);    { only in the old values }
+      Inc(A);
+    end
+    else if C > 0 then
+    begin
+      IndexKey(Fsp, Pre, News[B], Id, True);     { only in the new }
+      Inc(B);
+    end
+    else
+    begin
+      Inc(A);                                    { in both: the entry stays }
+      Inc(B);
+    end;
+  end;
+  if Fsp.IdxMulti[I] >= 0 then
+  begin
+    if Length(Olds) >= 2 then Dec(Fsp.IdxMulti[I]);
+    if Length(News) >= 2 then Inc(Fsp.IdxMulti[I]);
+  end;
+end;
+
+procedure TEngine.IndexRecord(Fsp: TFileState; I: LongInt; const Id, Rec: string; Adding: Boolean);
+begin
+  if Adding then
+    IndexChange(Fsp, I, Id, '', Part(Rec, FM, Fsp.IdxFields[I]))
+  else
+    IndexChange(Fsp, I, Id, Part(Rec, FM, Fsp.IdxFields[I]), '');
+end;
+
+{ Index I built from every record: MV_CORRUPT (and nothing in the index) when a record cannot
+  be read, since an index without it would answer wrong }
+function TEngine.IndexAll(Fsp: TFileState; I: LongInt): LongInt;
 var
   Keys: TStringArray;
   J: LongInt;
@@ -1749,8 +2166,16 @@ begin
   Keys := Fsp.Store.KeyList;
   Rec := '';
   for J := 0 to High(Keys) do
-    if Fsp.Store.Get(Keys[J], Rec) = MV_OK then
-      IndexRecord(Fsp, I, Keys[J], Rec, True);
+  begin
+    Result := Fsp.Store.Get(Keys[J], Rec);
+    if Result <> MV_OK then
+    begin
+      LastMsg := Fsp.Store.LastMsg;
+      Exit;
+    end;
+    IndexRecord(Fsp, I, Keys[J], Rec, True);
+  end;
+  Result := MV_OK;
 end;
 
 function TEngine.IndexOf(Fsp: TFileState; F: LongInt): LongInt;
@@ -1760,6 +2185,89 @@ begin
   for I := 0 to High(Fsp.IdxFields) do
     if Fsp.IdxFields[I] = F then Exit(I);
   Result := -1;
+end;
+
+{ ------------------------------------------------------------- SAVED INDEXES
+
+  The engine's part of a data file's .mvx (THE SAVED KEY MAP in mvstore.pas):
+
+      defsLen(4)  defs  count(4)  count x ( len(4) key )      keys in order, as in Idx
+
+  defs names the index entries' layout (INDEX_LAYOUT) and each index's field and conversion.
+  They are used only when defs is what the catalog says now: otherwise, or when anything in
+  them is wrong, the indexes are built from the records as before.  The keys the log after
+  the .mvx changed are then taken out of the indexes with their old records and put back with
+  their new ones.  Change INDEX_LAYOUT whenever IndexValue or the entries' layout changes, so
+  an index saved by an older MV Mini is built again. }
+
+const
+  INDEX_LAYOUT = 'ix1';
+
+function TEngine.IndexDefs(Fsp: TFileState): string;
+var
+  I: LongInt;
+begin
+  Result := INDEX_LAYOUT;
+  for I := 0 to High(Fsp.IdxFields) do
+    Result := Result + #1 + IStr(Fsp.IdxFields[I]) + #2 + Fsp.IdxConv[I];
+end;
+
+function TEngine.LoadSavedIndexes(Fsp: TFileState): Boolean;
+var
+  X, Defs, Rec: string;
+  DL, I, NI: LongInt;
+  Pair: specialize TPair<string, TEntryLoc>;
+  Ok: Boolean;
+begin
+  Result := False;
+  X := Fsp.Store.SnapExtra;
+  if Length(X) < 4 then Exit;
+  DL := CvL(X, 1);
+  if (DL < 0) or (DL > Length(X) - 4) then Exit;
+  Defs := Copy(X, 5, DL);
+  if Defs <> IndexDefs(Fsp) then Exit;
+  if not Fsp.Idx.LoadKeys(PByte(X) + 4 + DL, Length(X) - 4 - DL) then Exit;
+  { the records the log after the .mvx changed }
+  NI := Length(Fsp.IdxFields);
+  for I := 0 to NI - 1 do Fsp.IdxMulti[I] := -1;   { not known until FindCount needs it }
+  Rec := '';
+  Ok := True;
+  if (NI > 0) and (Fsp.Store.Touched <> nil) then
+    for Pair in Fsp.Store.Touched do
+    begin
+      if Pair.Value.At >= 0 then
+      begin
+        if Fsp.Store.GetAt(Pair.Key, Pair.Value, Rec) <> MV_OK then
+        begin
+          Ok := False;
+          Break;
+        end;
+        for I := 0 to NI - 1 do IndexRecord(Fsp, I, Pair.Key, Rec, False);
+      end;
+      if Fsp.Store.Get(Pair.Key, Rec) = MV_OK then
+        for I := 0 to NI - 1 do IndexRecord(Fsp, I, Pair.Key, Rec, True);
+    end;
+  if not Ok then
+  begin
+    Fsp.Idx.Clear;
+    for I := 0 to NI - 1 do Fsp.IdxMulti[I] := 0;  { the indexes are built from the records }
+    Exit;
+  end;
+  Fsp.SnapDefs := Defs;
+  Result := True;
+end;
+
+{ Writes the file's .mvx when the one on the disk is not up to date.  Best effort: a .mvx that
+  can't be written is no error (the next open reads the log). }
+procedure TEngine.SaveSnapshot(Fsp: TFileState);
+var
+  Defs: string;
+begin
+  Defs := IndexDefs(Fsp);
+  if (Fsp.Store.SnapCut = Fsp.Store.LogEnd) and (Fsp.SnapDefs = Defs) and
+     PathExists(Fsp.Store.SnapPath) then Exit;
+  if Fsp.Store.SaveSnapshot(MkL(Length(Defs)) + Defs + Fsp.Idx.KeysBlob) then
+    Fsp.SnapDefs := Defs;
 end;
 
 { ---------------------------------------------------------------- files }
@@ -1789,6 +2297,7 @@ begin
   Path := FDir + '/' + Nm + '.mvf';
   M := '';
   RemoveFilePath(Path, M);
+  if PathExists(FDir + '/' + Nm + '.mvx') then RemoveFilePath(FDir + '/' + Nm + '.mvx', M);
   Ms := TMvStore.Create;
   try
     St := Ms.Open(Path);
@@ -1841,6 +2350,7 @@ begin
   end;
   M := '';
   RemoveFilePath(FDir + '/' + Nm + '.mvf', M);
+  if PathExists(FDir + '/' + Nm + '.mvx') then RemoveFilePath(FDir + '/' + Nm + '.mvx', M);
   if Nm = AuditFile then SetAudit('');
   Result := MV_OK;
 end;
@@ -1868,6 +2378,7 @@ begin
   Result := Fsp.Store.Compact;
   if Result <> MV_OK then LastMsg := Fsp.Store.LastMsg;
   ApplySync(Fsp);
+  if (Result = MV_OK) and not Failed then SaveSnapshot(Fsp);
 end;
 
 { ---------------------------------------------------------------- records }
@@ -2123,7 +2634,7 @@ end;
 function TEngine.DoPut(Sid: LongInt; Fsp: TFileState; const Id, Rec: string;
                        OldKnown: Boolean; const OldIn: string): LongInt;
 var
-  Old: string;
+  Old, OldF, NewF: string;
   HadOld: Boolean;
   St, I, F: LongInt;
 begin
@@ -2132,19 +2643,20 @@ begin
   if OldKnown then
     Old := OldIn
   else if HadOld and ((Length(Fsp.IdxFields) > 0) or AnyHooks(FHooks)) then
-    if Fsp.Store.Get(Id, Old) <> MV_OK then Old := '';
+  begin
+    { the old record's index entries must come out: a damaged one refuses the write }
+    St := Fsp.Store.Get(Id, Old);
+    if St <> MV_OK then Exit(Fail(St, Fsp.Store.LastMsg));
+  end;
   St := Fsp.Store.Put(Id, Rec);
   if St <> MV_OK then Exit(Fail(St, Fsp.Store.LastMsg));
   if not HadOld then SortedAdd(Fsp, Id);
   for I := 0 to High(Fsp.IdxFields) do
   begin
     F := Fsp.IdxFields[I];
-    if HadOld then
-    begin
-      if Part(Old, FM, F) = Part(Rec, FM, F) then Continue;   { this index is unchanged }
-      IndexRecord(Fsp, I, Id, Old, False);
-    end;
-    IndexRecord(Fsp, I, Id, Rec, True);
+    NewF := Part(Rec, FM, F);
+    if HadOld then OldF := Part(Old, FM, F) else OldF := '';
+    if OldF <> NewF then IndexChange(Fsp, I, Id, OldF, NewF);   { else this index is unchanged }
   end;
   if not FReplaying then
   begin
@@ -2161,7 +2673,9 @@ var
   St, I: LongInt;
 begin
   Old := '';
-  if Fsp.Store.Get(Id, Old) <> MV_OK then Exit(MV_OK);
+  St := Fsp.Store.Get(Id, Old);
+  if St = MV_NOT_FOUND then Exit(MV_OK);
+  if St <> MV_OK then Exit(Fail(St, Fsp.Store.LastMsg));   { a damaged record: see DoPut }
   St := Fsp.Store.Del(Id);
   if St <> MV_OK then Exit(Fail(St, Fsp.Store.LastMsg));
   SortedDel(Fsp, Id);
@@ -2233,7 +2747,9 @@ begin
   Hooked := AnyHooks(FHooks);
   if Hooked then
   begin
-    if Fsp.Store.Get(Id, Old) <> MV_OK then Old := '';
+    St := Fsp.Store.Get(Id, Old);
+    if St = MV_NOT_FOUND then Old := ''
+    else if St <> MV_OK then Exit(Fail(St, Fsp.Store.LastMsg));
     St := RunBeforeHooks(FHooks, AFile, Id, Old, NRec, False, M);
     if St <> MV_OK then Exit(Fail(St, M));
     if NRec <> Rec then
@@ -2277,7 +2793,8 @@ begin
   Old := '';
   None := '';
   M := '';
-  Fsp.Store.Get(Id, Old);
+  St := Fsp.Store.Get(Id, Old);
+  if St <> MV_OK then Exit(Fail(St, Fsp.Store.LastMsg));   { it exists: so a damaged record }
   St := RunBeforeHooks(FHooks, AFile, Id, Old, None, True, M);
   if St <> MV_OK then Exit(Fail(St, M));
   St := DoDel(Sid, Fsp, Id);
@@ -2652,8 +3169,17 @@ begin
         V.Del := True;                           { (cannot happen: every key has its write) }
         V.Rec := '';
       end;
-      if AnyHooks(FHooks) then                   { the hooks are given the record it replaces }
-        if Fsp.Store.Get(Id, Old) <> MV_OK then Old := '';
+      { the record it replaces: for the hooks, and read here so that a damaged one refuses the
+        whole transaction before anything is stored (pass 2 takes its index entries out) }
+      if Fsp.Store.Has(Id) and (AnyHooks(FHooks) or (Length(Fsp.IdxFields) > 0)) then
+      begin
+        St := Fsp.Store.Get(Id, Old);
+        if St <> MV_OK then
+        begin
+          St := Fail(St, Fsp.Store.LastMsg);
+          Break;
+        end;
+      end;
       if not V.Del then
       begin
         NRec := V.Rec;
@@ -3046,6 +3572,9 @@ begin
         St := MV_OK;
         Continue;                                { the file was deleted since }
       end;
+      { an id no write takes (only a damaged journal holds one): skipped, so no data file gets a
+        key its log cannot read back }
+      if not IsValidId(Id) then Continue;
       if St <> MV_OK then
       begin
         LastMsg := 'journal: ' + AFile + ': ' + LastMsg;
@@ -3215,7 +3744,7 @@ function TEngine.CreateIndex(const AFile: string; F: LongInt; const Conv: string
 var
   Fsp: TFileState;
   St, N: LongInt;
-  Cat: string;
+  Cat, M: string;
 begin
   if F < 1 then Exit(Fail(MV_BAD_ARGUMENT, 'field numbers start at 1'));
   if (Conv <> 'N') and not IsValidConversion(Conv) then
@@ -3233,9 +3762,18 @@ begin
   N := Length(Fsp.IdxFields);
   SetLength(Fsp.IdxFields, N + 1);
   SetLength(Fsp.IdxConv, N + 1);
+  SetLength(Fsp.IdxMulti, N + 1);
   Fsp.IdxFields[N] := F;
   Fsp.IdxConv[N] := Conv;
-  IndexAll(Fsp, N);
+  Fsp.IdxMulti[N] := 0;
+  St := IndexAll(Fsp, N);
+  if St <> MV_OK then
+  begin
+    { a damaged record: the index is taken away again }
+    M := LastMsg;
+    DeleteIndex(AFile, F);
+    Exit(Fail(St, M));
+  end;
   Result := MV_OK;
 end;
 
@@ -3246,7 +3784,7 @@ var
   Cat, Pre: string;
   Keys: TStringArray;
   NK: LongInt;
-  Node: TAVLTreeNode;
+  Node: TBtCursor;
 begin
   St := FileOf(AFile, Fsp);
   if St <> MV_OK then Exit(St);
@@ -3265,20 +3803,22 @@ begin
   begin
     Fsp.IdxFields[I] := Fsp.IdxFields[I + 1];
     Fsp.IdxConv[I] := Fsp.IdxConv[I + 1];
+    Fsp.IdxMulti[I] := Fsp.IdxMulti[I + 1];
   end;
   SetLength(Fsp.IdxFields, Length(Fsp.IdxFields) - 1);
   SetLength(Fsp.IdxConv, Length(Fsp.IdxConv) - 1);
+  SetLength(Fsp.IdxMulti, Length(Fsp.IdxMulti) - 1);
   { drop the index's entries }
   Pre := IStr(F) + #0;
   Keys := nil;
   NK := 0;
   Node := Fsp.Idx.Ceiling(Pre);
-  while (Node <> nil) and StartsWith(NodeKey(Node), Pre) do
+  while Node.Valid and Node.HasPrefix(Pre) do
   begin
     if NK >= Length(Keys) then SetLength(Keys, NK * 2 + 16);
-    Keys[NK] := NodeKey(Node);
+    Keys[NK] := Node.Key;
     Inc(NK);
-    Node := Node.Successor;
+    Node.Next;
   end;
   for I := 0 to NK - 1 do
     Fsp.Idx.Remove(Keys[I]);
@@ -3309,7 +3849,8 @@ var
   St, I, N: LongInt;
   Pfx, K: string;
   Ids: TStringArray;
-  Node: TAVLTreeNode;
+  Node: TBtCursor;
+  Join: TIdJoin;
 begin
   St := FileOf(AFile, Fsp);
   if St <> MV_OK then Exit(St);
@@ -3320,32 +3861,46 @@ begin
   Ids := nil;
   N := 0;
   Node := Fsp.Idx.Ceiling(Pfx);
-  while Node <> nil do
+  while Node.Valid do
   begin
-    K := NodeKey(Node);
-    if not StartsWith(K, Pfx) then Break;
+    if not Node.HasPrefix(Pfx) then Break;
     if N >= Length(Ids) then SetLength(Ids, N * 2 + 8);
-    Ids[N] := Copy(K, Length(Pfx) + 1, MaxInt);
+    Ids[N] := Node.Tail(Length(Pfx) + 1);
     Inc(N);
-    Node := Node.Successor;                      { the smallest key after K }
+    Node.Next;                                   { the smallest key after K }
   end;
   if N = 0 then
     Exit(Fail(MV_NOT_FOUND, 'no record in ' + AFile + ' has that value in field ' + IStr(F)));
-  SortIdArray(Ids, N);                           { SelectAll's order, the same every time }
+  OrderSortedIds(Ids, N);                        { SelectAll's order: the index gave them in byte order }
+  Join.Len := 0;
   for I := 0 to N - 1 do
-    AddId(Result_, Ids[I]);
+    JoinAdd(Join, Ids[I]);
+  Result_ := JoinDone(Join);
   Result := MV_OK;
 end;
 
 { Every record with a value from lo to hi (both included; "" leaves that end open), in the
   index's order: text by bytes; an "N" index by number.  Each id once. }
+{ Id (N bytes at P) on the end of Join, unless this call has listed it already }
+procedure TEngine.AddIdOnce(var Join: TIdJoin; P: PByte; N: LongInt);
+var
+  Was, At: SizeInt;
+begin
+  Was := Join.Len;
+  JoinAddBytes(Join, P, N);
+  if Was > 0 then At := Was + 2 else At := 1;
+  if not SeenAdd(FSeen, Join.Buf, At, N) then Join.Len := Was;
+end;
+
 function TEngine.FindRange(const AFile: string; F: LongInt; const Lo, Hi: string; var Result_: string): LongInt;
 var
   Fsp: TFileState;
   St, I, Z: LongInt;
-  Conv, Pfx, Top, K, NK, Id: string;
-  Seen: TStrIntMap;
-  Node: TAVLTreeNode;
+  Conv, Pfx, Top, K: string;
+  P: PByte;
+  N: LongInt;
+  Node: TBtCursor;
+  Join: TIdJoin;
 begin
   St := FileOf(AFile, Fsp);
   if St <> MV_OK then Exit(St);
@@ -3358,26 +3913,20 @@ begin
   if Length(Hi) > 0 then Top := IndexValue(Conv, Hi);
   K := Pfx;
   if Length(Lo) > 0 then K := Pfx + IndexValue(Conv, Lo) + #0;
-  Seen := TStrIntMap.Create;
-  try
-    Node := Fsp.Idx.Ceiling(K);
-    while Node <> nil do
-    begin
-      NK := NodeKey(Node);
-      if not StartsWith(NK, Pfx) then Break;
-      Z := Pos(#0, NK, Length(Pfx) + 1);
-      if (Length(Top) > 0) and (ByteCmp(Copy(NK, Length(Pfx) + 1, Z - Length(Pfx) - 1), Top) > 0) then Break;
-      Id := Copy(NK, Z + 1, MaxInt);
-      if not Seen.ContainsKey(Id) then
-      begin
-        Seen.Add(Id, 1);
-        AddId(Result_, Id);
-      end;
-      Node := Node.Successor;                    { the smallest key after NK }
-    end;
-  finally
-    Seen.Free;
+  Join.Len := 0;
+  SeenStart(FSeen);
+  Node := Fsp.Idx.Ceiling(K);
+  while Node.Valid do
+  begin
+    if not Node.HasPrefix(Pfx) then Break;
+    Z := Node.ZeroAt(Length(Pfx) + 1);
+    if (Length(Top) > 0) and (Node.CmpPart(Length(Pfx) + 1, Z - Length(Pfx) - 1, Top) > 0) then Break;
+    P := Node.Bytes(Z + 1, N);
+    AddIdOnce(Join, P, N);
+    Node.Next;
   end;
+  SeenDone(FSeen);
+  Result_ := JoinDone(Join);
   if Length(Result_) = 0 then
     Exit(Fail(MV_NOT_FOUND, 'no record in ' + AFile + ' has a value in that range in field ' + IStr(F)));
   Result := MV_OK;
@@ -3388,9 +3937,11 @@ function TEngine.FindPrefix(const AFile: string; F: LongInt; const Prefix: strin
 var
   Fsp: TFileState;
   St, I, VStart: LongInt;
-  Pfx, NK, Id: string;
-  Seen: TStrIntMap;
-  Node: TAVLTreeNode;
+  Pfx: string;
+  P: PByte;
+  N: LongInt;
+  Node: TBtCursor;
+  Join: TIdJoin;
 begin
   St := FileOf(AFile, Fsp);
   if St <> MV_OK then Exit(St);
@@ -3400,26 +3951,150 @@ begin
   if Fsp.IdxConv[I] = 'N' then Exit(Fail(MV_BAD_ARGUMENT, 'a numeric index has no prefixes: use FindRange'));
   Pfx := IStr(F) + #0 + IndexValue(Fsp.IdxConv[I], Prefix);
   VStart := Length(IStr(F)) + 2;
-  Seen := TStrIntMap.Create;
-  try
-    Node := Fsp.Idx.Ceiling(Pfx);
-    while Node <> nil do
-    begin
-      NK := NodeKey(Node);
-      if not StartsWith(NK, Pfx) then Break;
-      Id := IdOfIndexKey(NK, VStart);
-      if not Seen.ContainsKey(Id) then
-      begin
-        Seen.Add(Id, 1);
-        AddId(Result_, Id);
-      end;
-      Node := Node.Successor;
-    end;
-  finally
-    Seen.Free;
+  Join.Len := 0;
+  SeenStart(FSeen);
+  Node := Fsp.Idx.Ceiling(Pfx);
+  while Node.Valid do
+  begin
+    if not Node.HasPrefix(Pfx) then Break;
+    P := Node.Bytes(Node.ZeroAt(VStart) + 1, N);   { the id (as IdOfIndexKey) }
+    AddIdOnce(Join, P, N);
+    Node.Next;
   end;
+  SeenDone(FSeen);
+  Result_ := JoinDone(Join);
   if Length(Result_) = 0 then
     Exit(Fail(MV_NOT_FOUND, 'no record in ' + AFile + ' has a value starting ' + Prefix + ' in field ' + IStr(F)));
+  Result := MV_OK;
+end;
+
+{ The smallest string after every string that starts with P ('': none, P being all chr( 255 )). }
+function KeyAfterPrefix(const P: string): string;
+var
+  L: SizeInt;
+begin
+  Result := P;
+  L := Length(Result);
+  while (L > 0) and (Result[L] = #255) do Dec(L);
+  SetLength(Result, L);
+  if L > 0 then Result[L] := Chr(Ord(Result[L]) + 1);
+end;
+
+{ Fsp.IdxMulti[I], worked out first if it is not known: one walk over the index's entries, with
+  the ids seen once in FSeen and the ids seen twice in a second table. }
+function TEngine.IndexMulti(Fsp: TFileState; I: LongInt): LongInt;
+var
+  Pfx: string;
+  VStart, Z, N, Was, At: LongInt;
+  P: PByte;
+  Node: TBtCursor;
+  Join: TIdJoin;
+  Twice: TIdSeen;
+begin
+  if Fsp.IdxMulti[I] >= 0 then Exit(Fsp.IdxMulti[I]);
+  Pfx := IStr(Fsp.IdxFields[I]) + #0;
+  VStart := Length(Pfx) + 1;
+  Result := 0;
+  Join.Buf := '';
+  Join.Len := 0;
+  Twice := Default(TIdSeen);
+  SeenStart(Twice);
+  SeenStart(FSeen);
+  Node := Fsp.Idx.Ceiling(Pfx);
+  while Node.Valid and Node.HasPrefix(Pfx) do
+  begin
+    Z := Node.ZeroAt(VStart);
+    P := Node.Bytes(Z + 1, N);
+    Was := Join.Len;
+    JoinAddBytes(Join, P, N);
+    if Was > 0 then At := Was + 2 else At := 1;
+    if SeenAdd(FSeen, Join.Buf, At, N) then
+      { first time }
+    else if SeenAdd(Twice, Join.Buf, At, N) then
+      Inc(Result)                                { second time: a record of two or more entries }
+    else
+      Join.Len := Was;                           { a third or later: forgotten again }
+    Node.Next;
+  end;
+  SeenDone(FSeen);
+  Fsp.IdxMulti[I] := Result;
+end;
+
+{ How many different records the entries from key Lo to before key Hi ('': the end) belong to. }
+function TEngine.CountIds(Fsp: TFileState; F: LongInt; const Lo, Hi: string): LongInt;
+var
+  VStart, N, M, Was: LongInt;
+  P: PByte;
+  Node: TBtCursor;
+  Join: TIdJoin;
+begin
+  VStart := Length(IStr(F)) + 2;
+  Result := 0;
+  Join.Buf := '';
+  Join.Len := 0;
+  SeenStart(FSeen);
+  Node := Fsp.Idx.Ceiling(Lo);
+  while Node.Valid do
+  begin
+    if Length(Hi) > 0 then
+    begin
+      P := Node.Bytes(1, N);
+      if Length(Hi) < N then M := Length(Hi) else M := N;
+      M := CompareByte(P^, PByte(Hi)^, M);
+      if (M > 0) or ((M = 0) and (N >= Length(Hi))) then Break;   { at or past Hi }
+    end;
+    P := Node.Bytes(Node.ZeroAt(VStart) + 1, N);
+    Was := Join.Len;
+    AddIdOnce(Join, P, N);
+    if Join.Len <> Was then Inc(Result);
+    Node.Next;
+  end;
+  SeenDone(FSeen);
+end;
+
+{ A count of a value is its entries: one per record.  A count of a range or a prefix is its
+  entries too while no record has two entries in the index (IdxMulti 0); otherwise the entries
+  are walked and each record counted once, as FindRange and FindPrefix list them. }
+function TEngine.FindCount(const AFile: string; F: LongInt; const Kind, A, B: string; var N: LongInt): LongInt;
+var
+  Fsp: TFileState;
+  St, I: LongInt;
+  Conv, Pfx, Lo, Hi: string;
+begin
+  N := 0;
+  St := FileOf(AFile, Fsp);
+  if St <> MV_OK then Exit(St);
+  if (Kind <> 'V') and (Kind <> 'R') and (Kind <> 'P') then
+    Exit(Fail(MV_BAD_ARGUMENT, 'FindCount counts V (a value), R (a range) or P (a prefix), not ' + Kind));
+  if (Kind <> 'R') and (Length(B) > 0) then
+    Exit(Fail(MV_BAD_ARGUMENT, 'only a range (R) has a second value'));
+  I := IndexOf(Fsp, F);
+  if I < 0 then Exit(Fail(MV_NO_INDEX, 'field ' + IStr(F) + ' of ' + AFile + ' has no index'));
+  Conv := Fsp.IdxConv[I];
+  Pfx := IStr(F) + #0;
+  if Kind = 'V' then
+  begin
+    Lo := Pfx + IndexValue(Conv, A) + #0;
+    N := Fsp.Idx.CountBetween(Lo, KeyAfterPrefix(Lo));
+    Exit(MV_OK);
+  end;
+  if Kind = 'R' then
+  begin
+    Lo := Pfx;
+    if Length(A) > 0 then Lo := Pfx + IndexValue(Conv, A) + #0;
+    { values <= B: the keys below B & chr( 1 ) (no value holds a chr( 0 ): see IndexValue) }
+    if Length(B) > 0 then Hi := Pfx + IndexValue(Conv, B) + #1 else Hi := KeyAfterPrefix(Pfx);
+  end
+  else
+  begin
+    if Conv = 'N' then Exit(Fail(MV_BAD_ARGUMENT, 'a numeric index has no prefixes: use FindRange'));
+    Lo := Pfx + IndexValue(Conv, A);
+    Hi := KeyAfterPrefix(Lo);
+  end;
+  if IndexMulti(Fsp, I) = 0 then
+    N := Fsp.Idx.CountBetween(Lo, Hi)
+  else
+    N := CountIds(Fsp, F, Lo, Hi);
   Result := MV_OK;
 end;
 

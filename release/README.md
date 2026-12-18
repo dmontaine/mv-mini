@@ -1,13 +1,20 @@
-# MV Mini 0.2.1
+# MV Mini 0.3.0
 
 MV Mini is a small multivalue database written in Free Pascal, for Linux and Windows. A program can open a database folder directly (embedded mode) or connect to `mvmini-server` (service mode); both modes have the same calls. Clients are included for Pascal, Python, Lua and tiko, a BASIC-like language hosted at https://tiko-lang.net.
+
+## New in 0.3.0
+
+* **Faster.** Compared with 0.2.1, a large file opens about 11 times faster after a clean close (10 times on Windows) and takes about 40 % of the memory. `Find` is three to five times faster, `FindRange` and `FindPrefix` about nine times, and writes that change an indexed field 23 to 29 % faster.
+* **Counting without listing.** `CountFind`, `CountRange` and `CountPrefix` say how many records a search would list, usually in well under a millisecond whether the answer is ten records or a million.
+* **TLS on Windows** accepts every server certificate Windows trusts. Before, a certificate from an authority the computer had not yet needed was refused.
+* Database folders, the file format and existing programs work unchanged. A folder can be used by 0.2.1 and 0.3.0 in turn.
 
 ## Download
 
 | System | File |
 |---|---|
-| Linux x86-64 | `mvmini-0.2.1.zip` |
-| Windows x86-64 | `win-mvmini-0.2.1.zip` |
+| Linux x86-64 | `mvmini-0.3.0.zip` |
+| Windows x86-64 | `win-mvmini-0.3.0.zip` |
 
 Each holds the sources, prebuilt programs, the book *Using the MV Mini System* (PDF) and the documentation. A database folder made on one system works on the other.
 
@@ -22,8 +29,8 @@ Requirements:
 Install:
 
 ```bash
-unzip mvmini-0.2.1.zip
-cd mvmini-0.2.1
+unzip mvmini-0.3.0.zip
+cd mvmini-0.3.0
 ./install.sh
 ```
 
@@ -48,8 +55,8 @@ Requirements:
 There is no installer: unpack the zip and run the programs from its folder. Deleting the folder removes MV Mini. In PowerShell:
 
 ```powershell
-Expand-Archive win-mvmini-0.2.1.zip .
-cd win-mvmini-0.2.1
+Expand-Archive win-mvmini-0.3.0.zip .
+cd win-mvmini-0.3.0
 .\bin\mvmini-server.exe .\data
 ```
 

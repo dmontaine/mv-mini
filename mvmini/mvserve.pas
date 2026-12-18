@@ -807,7 +807,7 @@ begin
     Say('mvmini-server: session ' + IntToStr(C.Sid) + ' refused: ' + C.PeerWho + ' is not allowed');
     Ok := False;
   end;
-  { the client's protocol: "pN VERSION" from 0.3 on; 0.2.0 sent its VERSION alone (protocol 1) }
+  { the client's protocol: "pN VERSION" from 0.2.1 on; 0.2.0 sent its VERSION alone (protocol 1) }
   Theirs := 1;
   if Ok and (Length(Req) = 3) and (Copy(Req[2], 1, 1) = 'p') then Theirs := ValInt(Copy(Req[2], 2, MaxInt));
   Known := (Theirs >= SERVER_MIN_PROTOCOL) and (Theirs <= SERVER_PROTOCOL);

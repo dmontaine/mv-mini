@@ -64,6 +64,8 @@ using containers
 ''     Find( file, field, value, ids )                 exact match; ids FM between them
 ''     FindRange( file, field, lo, hi, ids )           lo..hi, either "" for an open end
 ''     FindPrefix( file, field, prefix, ids )
+''     CountFind( file, field, value, n )   CountRange( file, field, lo, hi, n )
+''     CountPrefix( file, field, prefix, n )       how many the three above would list (0: none)
 ''
 ''   THE DICTIONARY (optional: field numbers always work without it)
 ''     DefineField( file, name, field [, oconv, iconv, description] )
@@ -159,6 +161,10 @@ public type Database
     declare function FindRange( byref file as const string, byval fieldNum as long, byref lo as const string, _
                                 byref hi as const string, byref ids as string ) as long
     declare function FindPrefix( byref file as const string, byval fieldNum as long, byref prefix as const string, byref ids as string ) as long
+    declare function CountFind( byref file as const string, byval fieldNum as long, byref value as const string, byref n as long ) as long
+    declare function CountRange( byref file as const string, byval fieldNum as long, byref lo as const string, _
+                                 byref hi as const string, byref n as long ) as long
+    declare function CountPrefix( byref file as const string, byval fieldNum as long, byref prefix as const string, byref n as long ) as long
 
     declare function DefineField( byref file as const string, byref fieldName as const string, byval fieldNum as long, _
                                   byref oconv as const string = "", byref iconv as const string = "", _
@@ -884,6 +890,25 @@ end function
 function Database.FindPrefix( byref file as const string, byval fieldNum as long, byref prefix as const string, byref ids as string ) as long
     dim as long st = this.Run( CMD_FINDPREFIX, 3, file, str( fieldNum ), prefix )
     ids = FIRST_RESULT
+    return st
+end function
+
+function Database.CountFind( byref file as const string, byval fieldNum as long, byref value as const string, byref n as long ) as long
+    dim as long st = this.Run( CMD_FINDCOUNT, 5, file, str( fieldNum ), "V", value, "" )
+    n = valint( FIRST_RESULT )
+    return st
+end function
+
+function Database.CountRange( byref file as const string, byval fieldNum as long, byref lo as const string, _
+                              byref hi as const string, byref n as long ) as long
+    dim as long st = this.Run( CMD_FINDCOUNT, 5, file, str( fieldNum ), "R", lo, hi )
+    n = valint( FIRST_RESULT )
+    return st
+end function
+
+function Database.CountPrefix( byref file as const string, byval fieldNum as long, byref prefix as const string, byref n as long ) as long
+    dim as long st = this.Run( CMD_FINDCOUNT, 5, file, str( fieldNum ), "P", prefix, "" )
+    n = valint( FIRST_RESULT )
     return st
 end function
 

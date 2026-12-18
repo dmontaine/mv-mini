@@ -41,7 +41,7 @@ interface
 uses SysUtils, MvTls;
 
 const
-  MVMINI_VERSION = '0.2.1';      { the MV Mini release: the one place it is set }
+  MVMINI_VERSION = '0.3.0';      { the MV Mini release: the one place it is set }
   CLIENT_VERSION = MVMINI_VERSION;
   PROTOCOL = 2;                  { the wire protocol it speaks }
   MIN_PROTOCOL = 1;              { the oldest server protocol it works with }
@@ -82,7 +82,7 @@ const
   CMD_WATCH = 45;      CMD_UNWATCH = 46;    CMD_WAITCHANGE = 47;  CMD_STATS = 48;
   CMD_SETFILESYNC = 49; CMD_SETLIMITS = 50; CMD_FILEINFO = 51;    CMD_NEXTSEQ = 52;
   CMD_SETSEQ = 53;     CMD_GETDICT = 54;    CMD_BACKUP = 55;      CMD_SETAUDIT = 56;
-  CMD_GETAUDIT = 57;
+  CMD_GETAUDIT = 57;   CMD_FINDCOUNT = 58;
 
 type
   TStringArray = SysUtils.TStringArray;
@@ -269,6 +269,10 @@ type
     function Find(const AFile: string; FieldNum: LongInt; const Value: string; out Ids: string): LongInt;
     function FindRange(const AFile: string; FieldNum: LongInt; const Lo, Hi: string; out Ids: string): LongInt;
     function FindPrefix(const AFile: string; FieldNum: LongInt; const Prefix: string; out Ids: string): LongInt;
+    { how many records Find, FindRange and FindPrefix would list, without listing them (0: none) }
+    function CountFind(const AFile: string; FieldNum: LongInt; const Value: string; out N: LongInt): LongInt;
+    function CountRange(const AFile: string; FieldNum: LongInt; const Lo, Hi: string; out N: LongInt): LongInt;
+    function CountPrefix(const AFile: string; FieldNum: LongInt; const Prefix: string; out N: LongInt): LongInt;
 
     { the dictionary }
     function DefineField(const AFile, FieldName: string; FieldNum: LongInt; const OConvCode: string = '';
@@ -2448,6 +2452,24 @@ function TMvDatabase.FindPrefix(const AFile: string; FieldNum: LongInt; const Pr
 begin
   Result := Run(CMD_FINDPREFIX, [AFile, Str_(FieldNum), Prefix]);
   Ids := First;
+end;
+
+function TMvDatabase.CountFind(const AFile: string; FieldNum: LongInt; const Value: string; out N: LongInt): LongInt;
+begin
+  Result := Run(CMD_FINDCOUNT, [AFile, Str_(FieldNum), 'V', Value, '']);
+  N := ValInt(First);
+end;
+
+function TMvDatabase.CountRange(const AFile: string; FieldNum: LongInt; const Lo, Hi: string; out N: LongInt): LongInt;
+begin
+  Result := Run(CMD_FINDCOUNT, [AFile, Str_(FieldNum), 'R', Lo, Hi]);
+  N := ValInt(First);
+end;
+
+function TMvDatabase.CountPrefix(const AFile: string; FieldNum: LongInt; const Prefix: string; out N: LongInt): LongInt;
+begin
+  Result := Run(CMD_FINDCOUNT, [AFile, Str_(FieldNum), 'P', Prefix, '']);
+  N := ValInt(First);
 end;
 
 { ------------------------------------------------------------------ the dictionary }

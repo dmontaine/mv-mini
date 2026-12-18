@@ -57,7 +57,7 @@ __all__ = [
     "PROTOCOL", "MIN_PROTOCOL", "CLIENT_VERSION",
 ]
 
-CLIENT_VERSION = "0.2.1"        # the MV Mini release this client follows
+CLIENT_VERSION = "0.3.0"        # the MV Mini release this client follows
 PROTOCOL = 2                    # the wire protocol it speaks
 MIN_PROTOCOL = 1                # the oldest server protocol it works with
 MAX_FRAME = 300 * 1024 * 1024   # the largest frame either side sends
@@ -158,7 +158,7 @@ def _error(status, message):
  CMD_SELECTPAGE, CMD_FINDRANGE, CMD_FINDPREFIX, CMD_BEGIN, CMD_COMMIT, CMD_ROLLBACK, CMD_INTXN,
  CMD_LOCKSHARED, CMD_LOCKFILE, CMD_UNLOCKFILE, CMD_WATCH, CMD_UNWATCH, CMD_WAITCHANGE, CMD_STATS,
  CMD_SETFILESYNC, CMD_SETLIMITS, CMD_FILEINFO, CMD_NEXTSEQ, CMD_SETSEQ, CMD_GETDICT, CMD_BACKUP,
- CMD_SETAUDIT, CMD_GETAUDIT) = range(1, 58)
+ CMD_SETAUDIT, CMD_GETAUDIT, CMD_FINDCOUNT) = range(1, 59)
 
 # ------------------------------------------------------------------ dynamic arrays
 
@@ -1575,6 +1575,18 @@ class Database:
 
     def find_prefix(self, file, field, prefix):
         return _ids(self._run(CMD_FINDPREFIX, file, field, prefix)[0])
+
+    def count_find(self, file, field, value):
+        """How many records find would list (0 when none), without listing them."""
+        return int(self._first(CMD_FINDCOUNT, file, field, "V", value, "") or 0)
+
+    def count_range(self, file, field, lo, hi):
+        """How many records find_range would list; a record with several values in the range counts once."""
+        return int(self._first(CMD_FINDCOUNT, file, field, "R", lo, hi) or 0)
+
+    def count_prefix(self, file, field, prefix):
+        """How many records find_prefix would list; each record counts once."""
+        return int(self._first(CMD_FINDCOUNT, file, field, "P", prefix, "") or 0)
 
     # -------------------------------------------------------------- the dictionary
 

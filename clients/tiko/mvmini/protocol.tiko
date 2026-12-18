@@ -72,6 +72,7 @@ public enum MvCommand
     CMD_BACKUP
     CMD_SETAUDIT
     CMD_GETAUDIT
+    CMD_FINDCOUNT
     CMD_LAST
 end enum
 

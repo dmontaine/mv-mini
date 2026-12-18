@@ -79,7 +79,7 @@ one failed and `LastStatus( )` gives its number. Results come back through `byre
 * **Locks**: `Lock`, `LockShared`, `Unlock`, `LockFile`, `UnlockFile`, `UnlockAll`. Waits are in
   milliseconds; 0 answers at once.
 * **Indexes**: `CreateIndex`, `DeleteIndex`, `ListIndexes`, `IndexConversion`, `Find`,
-  `FindRange`, `FindPrefix`.
+  `FindRange`, `FindPrefix`, `CountFind`, `CountRange`, `CountPrefix`.
 * **The dictionary**: `DefineField`, `RemoveField`, `ListFields`, `GetField`, `GetDictionary`,
   `FieldNo`, `ReadNamed`, `WriteNamed`, `FindNamed` (through the field's conversions), and the
   upkeep: `RenameField`, `SetFieldConversions`, `SetFieldDescription`, `ClearDictionary`,

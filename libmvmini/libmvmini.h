@@ -110,7 +110,7 @@ enum {
     CMD_WATCH = 45,       CMD_UNWATCH = 46,     CMD_WAITCHANGE = 47,  CMD_STATS = 48,
     CMD_SETFILESYNC = 49, CMD_SETLIMITS = 50,   CMD_FILEINFO = 51,    CMD_NEXTSEQ = 52,
     CMD_SETSEQ = 53,      CMD_GETDICT = 54,     CMD_BACKUP = 55,      CMD_SETAUDIT = 56,
-    CMD_GETAUDIT = 57
+    CMD_GETAUDIT = 57,    CMD_FINDCOUNT = 58
 };
 
 /* A session on an open folder.  Opaque. */
@@ -126,7 +126,7 @@ typedef struct mv_reply {
     const size_t *lengths;          /* their lengths in bytes (the NUL not counted) */
 } mv_reply;
 
-/* The MV Mini release ("0.2.1") and the wire protocol whose commands mv_exec runs (2).
+/* The MV Mini release ("0.3.0") and the wire protocol whose commands mv_exec runs (2).
  * Constant strings: not freed. */
 const char *mv_version(void);
 int mv_protocol(void);

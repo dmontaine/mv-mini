@@ -42,7 +42,7 @@ fi
 # no build leftovers or data folders from running things in the tree
 find "$dst" -name __pycache__ -prune -exec rm -rf {} +
 find "$dst" \( -name bin -o -name lib -o -name backup -o -name out \) -type d -not -path "$dst/bin" -prune -exec rm -rf {} +
-find "$dst" \( -name '*.mvf' -o -name '*.mvj' -o -name '*.sock' -o -name 'mvmini.lock' -o -name '*.o' -o -name '*.ppu' \
+find "$dst" \( -name '*.mvf' -o -name '*.mvj' -o -name '*.mvx' -o -name '*.sock' -o -name 'mvmini.lock' -o -name '*.o' -o -name '*.ppu' \
                -o -name '*.compiled' -o -name 'build.log' -o -name '*.log' -o -name '*-data' \) -prune -exec rm -rf {} +
 # the tiko client's programs are built with tiko on the user's machine (install.sh does it)
 rm -rf "${dst:?}/clients/tiko/bin"

@@ -246,7 +246,8 @@ function NumberArgs(Cmd: LongInt): string;
 begin
   case Cmd of
     CMD_READV, CMD_WRITEV, CMD_SELECTPAGE, CMD_DEFINEFIELD: Result := #3;
-    CMD_CREATEINDEX, CMD_DELETEINDEX, CMD_FIND, CMD_FINDRANGE, CMD_FINDPREFIX, CMD_SETFILESYNC: Result := #2;
+    CMD_CREATEINDEX, CMD_DELETEINDEX, CMD_FIND, CMD_FINDRANGE, CMD_FINDPREFIX, CMD_FINDCOUNT,
+    CMD_SETFILESYNC: Result := #2;
     CMD_SETLIMITS: Result := #2#3;
     CMD_LOCK, CMD_READU, CMD_LOCKSHARED, CMD_LOCKFILE, CMD_WAITCHANGE: Result := #0;
   else
@@ -485,8 +486,8 @@ begin
   case Cmd of
     CMD_PING, CMD_LISTFILES, CMD_READ, CMD_EXISTS, CMD_READV, CMD_SELECT, CMD_SELECTPAGE,
     CMD_COUNT, CMD_READMANY, CMD_READSTAMP, CMD_INTXN, CMD_LISTINDEXES, CMD_FIND, CMD_FINDRANGE,
-    CMD_FINDPREFIX, CMD_GETFIELD, CMD_LISTFIELDS, CMD_GETDICT, CMD_STATS, CMD_FILEINFO,
-    CMD_GETAUDIT:
+    CMD_FINDPREFIX, CMD_FINDCOUNT, CMD_GETFIELD, CMD_LISTFIELDS, CMD_GETDICT, CMD_STATS,
+    CMD_FILEINFO, CMD_GETAUDIT:
       Result := True;
   else
     Result := False;
@@ -735,6 +736,11 @@ begin
         CMD_FIND: begin St := E.Find(Args[1], ValInt(Args[2]), Args[3], R); Push(Results, R); end;
         CMD_FINDRANGE: begin St := E.FindRange(Args[1], ValInt(Args[2]), Args[3], Args[4], R); Push(Results, R); end;
         CMD_FINDPREFIX: begin St := E.FindPrefix(Args[1], ValInt(Args[2]), Args[3], R); Push(Results, R); end;
+        CMD_FINDCOUNT:
+          begin
+            St := E.FindCount(Args[1], ValInt(Args[2]), Args[3], Args[4], Args[5], Cnt);
+            Push(Results, IntToStr(Cnt));
+          end;
         CMD_DEFINEFIELD: St := E.DefineField(Args[1], Args[2], ValInt(Args[3]), Args[4], Args[5], Args[6]);
         CMD_REMOVEFIELD: St := E.RemoveField(Args[1], Args[2]);
         CMD_GETFIELD: begin St := E.GetField(Args[1], Args[2], R); Push(Results, R); end;
@@ -816,6 +822,8 @@ begin
       Need := 3;
     CMD_WRITEV, CMD_WRITEIF, CMD_FINDRANGE:
       Need := 4;
+    CMD_FINDCOUNT:
+      Need := 5;
     CMD_DEFINEFIELD:
       Need := 6;
   else

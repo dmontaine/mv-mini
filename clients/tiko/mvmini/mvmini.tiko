@@ -128,6 +128,6 @@ end function
 '' The MV Mini release this client belongs to (MVMINI_VERSION in mvmini/mvmini.pas), and the
 '' wire protocol it speaks: PROTOCOL in its HELLO, and it works with a server that speaks
 '' MIN_PROTOCOL or later.  0.2.0 servers answered with no number: they count as protocol 1.
-public const VERSION as string = "0.2.0"
+public const VERSION as string = "0.3.0"
 public const PROTOCOL as long = 2
 public const MIN_PROTOCOL as long = 1

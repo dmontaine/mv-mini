@@ -34,6 +34,27 @@
   store at once, not holding the engine.  Without a Group (the default) a write is flushed in
   Append as before.  See GROUP COMMIT in mvengine.pas.
 
+  THE SAVED KEY MAP (<name>.mvx, only for a store with UseSnapshot: the engine's data files).
+  Reading a large log at every open is the slowest part of opening a file, so at a clean close
+  (and after the engine's CompactFile) the key map is written beside the log, with the log
+  position it covers (Cut), a fingerprint of the log's content (a CRC of its first 4 KB and of
+  the 64 KB before Cut) and whatever the engine adds (its indexes):
+
+      "MVX1"  cut(8)  fp1(4)  fp2(4)  liveBytes(8)  count(4)
+              count x ( keyLen(1)  key  at(8)  vLen(4) )
+              extraLen(8)  extra  crc32(4)              little-endian; the CRC covers all before it
+
+  Opening loads it when it is whole, its fingerprint matches and the log reaches Cut, and then
+  reads only the log after Cut (keeping, in Touched, where each key it changes was before).
+  Anything else -- no file, a torn or damaged one, a log changed by an older MV Mini or restored
+  from a backup -- and the log is read from the start, as without it.  The log stays the only
+  truth: a .mvx can always be deleted.  It is a cache, so it is written without a flush (a torn
+  one fails its CRC), and failing to write or delete it is never an error.  Compact deletes it
+  (the offsets change).  Opening from it does not read the entries before Cut, so their keys
+  are marked unchecked (TEntryLoc.Unchecked): the first Get of each after the open reads the
+  whole entry and checks its CRC, and a damaged one answers MV_CORRUPT.  Every entry is so
+  checked once per open, at the open or when first read, as when the whole log is read.
+
   Also here: the file-system helpers the engine shares (SyncDir, FolderOf, CreatePrivate,
   RenamePath ...) and Crc32.  Every file is opened with
   O_CLOEXEC, so nothing the server might start inherits it. }
@@ -47,7 +68,7 @@ unit MvStore;
 
 interface
 
-uses SysUtils, {$IFDEF UNIX}BaseUnix{$ELSE}MvOs{$ENDIF}, Generics.Collections, MvMini;
+uses SysUtils, {$IFDEF UNIX}BaseUnix{$ELSE}MvOs{$ENDIF}, Generics.Collections, MvMini, MvKeyMap;
 {$WARN 4046 OFF}   { again: compiling a used unit resets it }
 
 const
@@ -71,11 +92,8 @@ const
 {$ENDIF}
 
 type
-  { Where a live entry is, and its value's length: enough to read the value with one read. }
-  TEntryLoc = record
-    At: Int64;
-    VLen: LongInt;
-  end;
+  { where a live entry is, and its value's length (unit MvKeyMap) }
+  TEntryLoc = MvKeyMap.TEntryLoc;
 
   TLocMap = specialize TDictionary<string, TEntryLoc>;
 
@@ -106,6 +124,11 @@ type
     Pending: Boolean;                            { written with a flush deferred, not flushed yet }
     DurableEnd: Int64;                           { the log is on the disk up to here }
     Gen: Int64;                                  { a number of this open, unique in the process }
+    { THE SAVED KEY MAP }
+    UseSnapshot: Boolean;                        { load and save <name>.mvx (set before Open) }
+    FromSnapshot: Boolean;                       { this open loaded the .mvx (until DropSnapState) }
+    SnapExtra: string;                           { the engine's part of the loaded .mvx }
+    SnapCut: Int64;                              { the log position the .mvx on the disk covers, or -1 }
 
     constructor Create;
     destructor Destroy; override;
@@ -129,6 +152,18 @@ type
     function FlushJob(out DupFd: cint; out UpTo: Int64): Boolean;
     procedure FlushDone(UpTo: Int64);            { the log is on the disk up to UpTo }
     procedure FlushFailed(const Why: string);    { as a failed flush in Append }
+    { THE SAVED KEY MAP.  SaveSnapshot writes the .mvx with Extra as the engine's part (False:
+      not written, which is no error).  Touched: after an open from the .mvx, each key the log
+      after Cut changed, and where its entry was at Cut (At = -1: it had none); nil otherwise.
+      DropSnapState lets go of SnapExtra and Touched once the engine has used them. }
+    function SnapPath: string;
+    function SaveSnapshot(const Extra: string): Boolean;
+    procedure RemoveSnapshot;
+    function Touched: TLocMap;
+    procedure DropSnapState;
+    function LogEnd: Int64;
+    { the value of the entry at Loc (a key's entry, now or earlier in the log) }
+    function GetAt(const Key: string; const Loc: TEntryLoc; var Value: string): LongInt;
   private
     FD: cint;
     { Windows: the file opened a second time, for group commit's flushes (FlushJob copies it).
@@ -138,7 +173,7 @@ type
       open, since opening a file for writing costs a flush of its own (5.7 ms against 1 ms).
       -1 on Linux, or when it could not be opened: then FD is copied }
     FlushFD: cint;
-    Offs: TLocMap;
+    Offs: TKeyMap;                               { the key map: each live key's entry (unit MvKeyMap) }
     EndPos: Int64;                               { where the next entry goes: the log's end }
     AllocEnd: Int64;                             { the file's size: zeros from EndPos to here }
     NoReserve: Boolean;                          { the file system can't fallocate }
@@ -146,10 +181,14 @@ type
     WinAt: Int64;                                { where Win starts in the file }
     Big: string;                                 { Scan: an entry larger than the piece }
     LiveBytes: Int64;
+    FTrack: TLocMap;                             { see Touched }
     function ReadFull(Pos_: Int64; var Buf: string; N: LongInt): Boolean;
+    function ReadChecked(const Key: string; const Loc: TEntryLoc; var Value: string): LongInt;
     function ReadInto(Pos_: Int64; P: PByte; N: LongInt): Boolean;
     function Append(Op: LongInt; const Key, Value: string): LongInt;
-    function Scan: LongInt;
+    function Scan(From: Int64): LongInt;
+    function LoadSnapshot(out Cut: Int64): Boolean;
+    function Fingerprint(Cut: Int64; out F1, F2: LongWord): Boolean;
     function ScanPtr(Pos_: Int64; N: LongInt; Size: Int64; out P: PByte): Boolean;
     function EntryAt(Pos_, Size: Int64): Int64;
     function GoodEntryAfter(From, Size: Int64): Int64;
@@ -602,13 +641,15 @@ begin
   Failed := False;
   FD := -1;
   FlushFD := -1;
-  Offs := TLocMap.Create;
+  SnapCut := -1;
+  Offs := TKeyMap.Create;
 end;
 
 destructor TMvStore.Destroy;
 begin
   Close;
   Offs.Free;
+  FTrack.Free;
   inherited Destroy;
 end;
 
@@ -662,6 +703,7 @@ var
   Existed: Boolean;
   M: string;
   St: LongInt;
+  Cut: Int64;
 begin
   if FD >= 0 then Exit(MV_ALREADY_OPEN);
   Path_ := Path;
@@ -696,7 +738,18 @@ begin
       Exit(MV_IO);
     end;
   end;
-  St := Scan;
+  { THE SAVED KEY MAP: from the .mvx and the log after it, else the whole log }
+  DropSnapState;
+  SnapCut := -1;
+  if UseSnapshot and Existed and LoadSnapshot(Cut) then
+  begin
+    FromSnapshot := True;
+    SnapCut := Cut;
+    FTrack := TLocMap.Create;
+    St := Scan(Cut);
+  end
+  else
+    St := Scan(0);
   if St <> MV_OK then
   begin
     Close;
@@ -744,7 +797,9 @@ begin
   Result := True;
 end;
 
-function TMvStore.Scan: LongInt;
+{ Reads the log from From (0: the whole log; else the end of what the saved key map covers,
+  which is then in Offs already) to its end. }
+function TMvStore.Scan(From: Int64): LongInt;
 var
   Size, Pos_, KLen, VLen, GroupAt, CutAt, Later: Int64;
   St: Stat;
@@ -776,8 +831,11 @@ var
 begin
   Win := '';
   WinAt := 0;
-  Offs.Clear;
-  LiveBytes := 0;
+  if From = 0 then
+  begin
+    Offs.Clear;
+    LiveBytes := 0;
+  end;
   FillChar(St, SizeOf(St), 0);
   if FpFStat(FD, St) <> 0 then
   begin
@@ -785,7 +843,7 @@ begin
     Exit(MV_IO);
   end;
   Size := St.st_size;
-  Pos_ := 0;
+  Pos_ := From;
   GroupAt := -1;                                 { where an unfinished group began }
   GN := 0;
   GKeys := nil;
@@ -867,8 +925,16 @@ end;
 procedure TMvStore.ApplyEntry(Op: LongInt; const Key: string; At: Int64; VLen: LongInt);
 var
   Old, Loc: TEntryLoc;
+  Had: Boolean;
 begin
-  if Offs.TryGetValue(Key, Old) then
+  Had := Offs.TryGet(Key, Old);
+  if (FTrack <> nil) and not FTrack.ContainsKey(Key) then
+  begin
+    { THE SAVED KEY MAP: where the key's entry was at Cut, the first time the tail changes it }
+    if not Had then Old.At := -1;
+    FTrack.Add(Key, Old);
+  end;
+  if Had then
   begin
     LiveBytes := LiveBytes - (ENTRY_HEAD + Length(Key) + Old.VLen);
     if Op <> OP_PUT then Offs.Remove(Key);
@@ -877,7 +943,8 @@ begin
   begin
     Loc.At := At;
     Loc.VLen := VLen;
-    Offs.AddOrSetValue(Key, Loc);
+    Loc.Unchecked := False;                      { the scan checked it }
+    Offs.Put(Key, Loc);
     LiveBytes := LiveBytes + ENTRY_HEAD + Length(Key) + VLen;
   end;
 end;
@@ -1036,11 +1103,12 @@ begin
   Pending := False;
   if Group <> nil then Group.Forget(Self);
   Offs.Clear;
+  DropSnapState;
 end;
 
 function TMvStore.Has(const Key: string): Boolean;
 begin
-  Result := Offs.ContainsKey(Key);
+  Result := Offs.Has(Key);
 end;
 
 function TMvStore.Count: LongInt;
@@ -1052,22 +1120,62 @@ function TMvStore.KeyList: TStringArray;
 var
   I: LongInt;
   K: string;
+  Cur: Int64;
+  L: TEntryLoc;
 begin
   Result := nil;
   SetLength(Result, Offs.Count);
   I := 0;
-  for K in Offs.Keys do
+  Cur := 0;
+  while Offs.Next(Cur, K, L) do
   begin
     Result[I] := K;
     Inc(I);
   end;
 end;
 
+{ The value of Key's entry at Loc, reading the whole entry and checking its header and CRC:
+  MV_CORRUPT when it is not the entry it should be. }
+function TMvStore.ReadChecked(const Key: string; const Loc: TEntryLoc; var Value: string): LongInt;
+var
+  Total, KLen: LongInt;
+  P: PByte;
+begin
+  KLen := Length(Key);
+  Total := ENTRY_HEAD + KLen + Loc.VLen;
+  if not ReadFull(Loc.At, Value, Total) then Exit(MV_IO);
+  P := PByte(Value);
+  if (P[0] <> Ord('M')) or (P[1] <> Ord('V')) or (P[2] <> Ord('R')) or (P[3] <> Ord('1')) or
+     (P[4] <> OP_PUT) or (LeAt(P + 5) <> KLen) or (LeAt(P + 9) <> Loc.VLen) or
+     ((KLen > 0) and (CompareByte(P[ENTRY_HEAD], PByte(Key)^, KLen) <> 0)) or
+     (LongWord(LeAt(P + 13)) <> EntryCrc(OP_PUT, P + ENTRY_HEAD, KLen + Loc.VLen)) then
+  begin
+    Value := '';
+    LastMsg := 'record ' + Key + ' in ' + Path_ + ' is damaged (its entry at byte ' +
+               IntToStr(Loc.At) + ' fails its check)';
+    Exit(MV_CORRUPT);
+  end;
+  if Loc.VLen > 0 then Move(P[ENTRY_HEAD + KLen], P[0], Loc.VLen);
+  SetLength(Value, Loc.VLen);
+  Result := MV_OK;
+end;
+
 function TMvStore.Get(const Key: string; var Value: string): LongInt;
 var
   Loc: TEntryLoc;
 begin
-  if not Offs.TryGetValue(Key, Loc) then Exit(MV_NOT_FOUND);
+  if not Offs.TryGet(Key, Loc) then Exit(MV_NOT_FOUND);
+  if Loc.Unchecked then
+  begin
+    { the first read since an open from the .mvx: check the entry once (see THE SAVED KEY MAP) }
+    Result := ReadChecked(Key, Loc, Value);
+    if Result = MV_OK then
+    begin
+      Loc.Unchecked := False;
+      Offs.Put(Key, Loc);                        { (in place: an existing key never moves) }
+    end;
+    Exit;
+  end;
   if Loc.VLen = 0 then
   begin
     Value := '';
@@ -1075,6 +1183,279 @@ begin
   end;
   if not ReadFull(Loc.At + ENTRY_HEAD + Length(Key), Value, Loc.VLen) then Exit(MV_IO);
   Result := MV_OK;
+end;
+
+{ The value of an entry that may no longer be Key's latest (the saved indexes: what a record
+  was at Cut), checked as ReadChecked does }
+function TMvStore.GetAt(const Key: string; const Loc: TEntryLoc; var Value: string): LongInt;
+begin
+  if FD < 0 then Exit(MV_NOT_OPEN);
+  Result := ReadChecked(Key, Loc, Value);
+end;
+
+{ ------------------------------------------------------------ THE SAVED KEY MAP }
+
+function Le64At(P: PByte): Int64; inline;
+begin
+  Result := Int64(LongWord(LeAt(P))) or (Int64(LongWord(LeAt(P + 4))) shl 32);
+end;
+
+procedure PutLe32(P: PByte; N: LongWord); inline;
+begin
+  P[0] := N and $FF; P[1] := (N shr 8) and $FF; P[2] := (N shr 16) and $FF; P[3] := (N shr 24) and $FF;
+end;
+
+procedure PutLe64(P: PByte; N: Int64); inline;
+begin
+  PutLe32(P, LongWord(N and $FFFFFFFF));
+  PutLe32(P + 4, LongWord(QWord(N) shr 32));
+end;
+
+const
+  SNAP_HEAD = 4 + 8 + 4 + 4 + 8 + 4;             { magic, cut, fp1, fp2, liveBytes, count }
+  FP_HEAD = 4096;                                { fp1: the log's first 4 KB }
+  FP_TAIL = 65536;                               { fp2: the 64 KB before cut }
+
+function TMvStore.SnapPath: string;
+var
+  L: LongInt;
+begin
+  L := Length(Path_);
+  if (L > 4) and (Copy(Path_, L - 3, 4) = '.mvf') then
+    Result := Copy(Path_, 1, L - 4) + '.mvx'
+  else
+    Result := Path_ + '.mvx';
+end;
+
+procedure TMvStore.RemoveSnapshot;
+var
+  M: string;
+begin
+  M := '';
+  if PathExists(SnapPath) then RemoveFilePath(SnapPath, M);
+  SnapCut := -1;
+end;
+
+function TMvStore.Touched: TLocMap;
+begin
+  Result := FTrack;
+end;
+
+procedure TMvStore.DropSnapState;
+begin
+  FromSnapshot := False;
+  SnapExtra := '';
+  FreeAndNil(FTrack);
+end;
+
+function TMvStore.LogEnd: Int64;
+begin
+  Result := EndPos;
+end;
+
+{ The fingerprint of the log up to Cut: CRCs of its first FP_HEAD bytes and of the FP_TAIL
+  bytes before Cut (fewer when the log is shorter). }
+function TMvStore.Fingerprint(Cut: Int64; out F1, F2: LongWord): Boolean;
+var
+  Buf: string;
+  N: Int64;
+begin
+  F1 := 0;
+  F2 := 0;
+  Buf := '';
+  N := FP_HEAD;
+  if N > Cut then N := Cut;
+  if N > 0 then
+  begin
+    if not ReadFull(0, Buf, N) then Exit(False);
+    F1 := Crc32(0, PByte(Buf), N);
+  end;
+  N := FP_TAIL;
+  if N > Cut then N := Cut;
+  if N > 0 then
+  begin
+    if not ReadFull(Cut - N, Buf, N) then Exit(False);
+    F2 := Crc32(0, PByte(Buf), N);
+  end;
+  Result := True;
+end;
+
+{ Reads the whole of a file into S; False when it can't. }
+function ReadWholeFile(const Path: string; var S: string): Boolean;
+var
+  F: cint;
+  St: Stat;
+  Got, R, Size: Int64;
+begin
+  Result := False;
+  F := FpOpen(Path, O_RDONLY or O_CLOEXEC);
+  if F < 0 then Exit;
+  try
+    FillChar(St, SizeOf(St), 0);
+    if FpFStat(F, St) <> 0 then Exit;
+    Size := St.st_size;
+    if (Size < 0) or (Size > High(LongInt)) then Exit;
+    SetLength(S, Size);
+    Got := 0;
+    while Got < Size do
+    begin
+      R := FpPRead(F, PChar(S) + Got, Size - Got, Got);
+      if R < 0 then
+      begin
+        if fpgeterrno = ESysEINTR then Continue;
+        Exit;
+      end;
+      if R = 0 then Exit;
+      Inc(Got, R);
+    end;
+    Result := True;
+  finally
+    FpClose(F);
+  end;
+end;
+
+{ Fills Offs, LiveBytes and SnapExtra from the .mvx when it is whole and its fingerprint
+  matches the log; False (and Offs empty) otherwise. }
+function TMvStore.LoadSnapshot(out Cut: Int64): Boolean;
+var
+  S, Key, M: string;
+  P, E: PByte;
+  Len, Live, XLen, LogSize: Int64;
+  NKeys, I, KLen: LongInt;
+  F1, F2, G1, G2: LongWord;
+  Loc: TEntryLoc;
+  St: Stat;
+begin
+  Result := False;
+  Cut := 0;
+  M := '';
+  if PathExists(SnapPath + '.tmp') then RemoveFilePath(SnapPath + '.tmp', M);   { a write cut short }
+  S := '';
+  if not IsFilePath(SnapPath) or not ReadWholeFile(SnapPath, S) then Exit;
+  Len := Length(S);
+  if Len < SNAP_HEAD + 8 + 4 then Exit;
+  P := PByte(S);
+  if LongWord(LeAt(P + Len - 4)) <> Crc32(0, P, Len - 4) then Exit;
+  if (P[0] <> Ord('M')) or (P[1] <> Ord('V')) or (P[2] <> Ord('X')) or (P[3] <> Ord('1')) then Exit;
+  Cut := Le64At(P + 4);
+  F1 := LongWord(LeAt(P + 12));
+  F2 := LongWord(LeAt(P + 16));
+  Live := Le64At(P + 20);
+  NKeys := LeAt(P + 28);
+  { each key takes at least 14 bytes (a 1-byte key): a count the file cannot hold is refused
+    before anything is reserved for it }
+  if (Cut < 0) or (Live < 0) or (NKeys < 0) or (Int64(NKeys) > (Len - SNAP_HEAD - 12) div 14) then Exit;
+  { the log must still be the one it was taken from }
+  FillChar(St, SizeOf(St), 0);
+  if FpFStat(FD, St) <> 0 then Exit;
+  LogSize := St.st_size;
+  if LogSize < Cut then Exit;
+  if not Fingerprint(Cut, G1, G2) then Exit;
+  if (G1 <> F1) or (G2 <> F2) then Exit;
+  E := P + Len - 4;                              { the end of what may be read }
+  P := P + SNAP_HEAD;
+  Offs.Clear;
+  Offs.Reserve(NKeys);
+  Key := '';
+  for I := 1 to NKeys do
+  begin
+    if P + 1 > E then Break;
+    KLen := P[0];
+    if (KLen < 1) or (P + 1 + KLen + 12 > E) then Break;
+    SetString(Key, PChar(P + 1), KLen);
+    Loc.At := Le64At(P + 1 + KLen);
+    Loc.VLen := LeAt(P + 9 + KLen);
+    Loc.Unchecked := True;                       { see THE SAVED KEY MAP }
+    if (Loc.At < 0) or (Loc.VLen < 0) or (Loc.VLen > MAX_VALUE) or
+       (Loc.At + ENTRY_HEAD + KLen + Loc.VLen > Cut) then Break;
+    Offs.Put(Key, Loc);
+    P := P + 13 + KLen;
+  end;
+  if (Offs.Count <> NKeys) or (P + 8 > E) then
+  begin
+    Offs.Clear;
+    Exit;
+  end;
+  XLen := Le64At(P);
+  if (XLen < 0) or (P + 8 + XLen <> E) then
+  begin
+    Offs.Clear;
+    Exit;
+  end;
+  SetString(SnapExtra, PChar(P + 8), XLen);
+  LiveBytes := Live;
+  Result := True;
+end;
+
+function TMvStore.SaveSnapshot(const Extra: string): Boolean;
+var
+  K: string;
+  L: TEntryLoc;
+  Cur: Int64;
+  Buf, Tmp, M: string;
+  P, Q: PByte;
+  Size: Int64;
+  F1, F2: LongWord;
+  NF: cint;
+begin
+  Result := False;
+  if (not UseSnapshot) or (FD < 0) or Failed or Grouping then Exit;
+  M := '';
+  { the log first: a map that covers more than the disk has would fail its fingerprint, but
+    there is no need to find out that way }
+  if not SyncDataFd(FD, M) then Exit;
+  if not Fingerprint(EndPos, F1, F2) then Exit;
+  Size := SNAP_HEAD + 8 + Length(Extra) + 4;
+  Cur := 0;
+  while Offs.Next(Cur, K, L) do
+  begin
+    { the map keeps a key's length in one byte: a file with an empty or longer key (only a
+      journal replay writes one) is not saved, and opens from the log as before }
+    if (Length(K) = 0) or (Length(K) > 255) then Exit;
+    Size := Size + 13 + Length(K);
+  end;
+  if Size > High(LongInt) then Exit;
+  Buf := '';
+  SetLength(Buf, Size);
+  P := PByte(Buf);
+  P[0] := Ord('M'); P[1] := Ord('V'); P[2] := Ord('X'); P[3] := Ord('1');
+  PutLe64(P + 4, EndPos);
+  PutLe32(P + 12, F1);
+  PutLe32(P + 16, F2);
+  PutLe64(P + 20, LiveBytes);
+  PutLe32(P + 28, LongWord(Offs.Count));
+  Q := P + SNAP_HEAD;
+  Cur := 0;
+  while Offs.Next(Cur, K, L) do
+  begin
+    Q[0] := Length(K);
+    Move(PByte(K)^, Q[1], Length(K));
+    Q := Q + 1 + Length(K);
+    PutLe64(Q, L.At);
+    PutLe32(Q + 8, LongWord(L.VLen));
+    Q := Q + 12;
+  end;
+  PutLe64(Q, Length(Extra));
+  if Length(Extra) > 0 then Move(PByte(Extra)^, Q[8], Length(Extra));
+  Q := Q + 8 + Length(Extra);
+  PutLe32(Q, Crc32(0, P, Size - 4));
+  { written whole under another name, then renamed: no flush, see THE SAVED KEY MAP }
+  Tmp := SnapPath + '.tmp';
+  if not CreatePrivate(Tmp, NF, M) then Exit;
+  if not WriteAllFd(NF, P, Size, M) then
+  begin
+    FpClose(NF);
+    FpUnlink(Tmp);
+    Exit;
+  end;
+  FpClose(NF);
+  if not RenamePath(Tmp, SnapPath) then
+  begin
+    FpUnlink(Tmp);
+    Exit;
+  end;
+  SnapCut := EndPos;
+  Result := True;
 end;
 
 function TMvStore.Append(Op: LongInt; const Key, Value: string): LongInt;
@@ -1094,6 +1475,13 @@ begin
   if Length(Value) > MAX_VALUE then
   begin
     LastMsg := 'record larger than 256 MB';
+    Exit(MV_BAD_ARGUMENT);
+  end;
+  { the scan reads a key of 1 to 255 bytes and takes any other length for damage: such a key
+    would be cut off, or the file refused, at the next open }
+  if (Length(Key) < 1) or (Length(Key) > 255) then
+  begin
+    LastMsg := 'a key is 1 to 255 bytes';
     Exit(MV_BAD_ARGUMENT);
   end;
   { the header and key, then the value from where it is: one pwritev, no copy of the value }
@@ -1158,7 +1546,7 @@ begin
       DurableEnd := EndPos + Total;
     end;
   end;
-  if Offs.TryGetValue(Key, Old) then
+  if Offs.TryGet(Key, Old) then
   begin
     LiveBytes := LiveBytes - (ENTRY_HEAD + Length(Key) + Old.VLen);
     if Op <> OP_PUT then Offs.Remove(Key);
@@ -1167,7 +1555,8 @@ begin
   begin
     Loc.At := EndPos;
     Loc.VLen := Length(Value);
-    Offs.AddOrSetValue(Key, Loc);
+    Loc.Unchecked := False;
+    Offs.Put(Key, Loc);
     LiveBytes := LiveBytes + Total;
   end;
   EndPos := EndPos + Total;
@@ -1189,7 +1578,7 @@ end;
 
 function TMvStore.Del(const Key: string): LongInt;
 begin
-  if not Offs.ContainsKey(Key) then Exit(MV_NOT_FOUND);
+  if not Offs.Has(Key) then Exit(MV_NOT_FOUND);
   Result := Append(OP_DEL, Key, '');
 end;
 
@@ -1241,10 +1630,15 @@ var
   NF: cint;
   Keys: TKeyAtArray;
   I, N, St: LongInt;
-  Pair: specialize TPair<string, TEntryLoc>;
+  PK: string;
+  PL: TEntryLoc;
+  Cur: Int64;
   Sw: Boolean;
 begin
   if FD < 0 then Exit(MV_NOT_OPEN);
+  { THE SAVED KEY MAP: its offsets are about to be wrong (if it can't be deleted, its
+    fingerprint no longer matches the new log) }
+  RemoveSnapshot;
   Tmp := Path_ + '.compact';
   M := '';
   if not CreatePrivate(Tmp, NF, M) then
@@ -1255,10 +1649,11 @@ begin
   Keys := nil;
   SetLength(Keys, Offs.Count);
   N := 0;
-  for Pair in Offs do
+  Cur := 0;
+  while Offs.Next(Cur, PK, PL) do
   begin
-    Keys[N].Key := Pair.Key;
-    Keys[N].At := Pair.Value.At;
+    Keys[N].Key := PK;
+    Keys[N].At := PL.At;
     Inc(N);
   end;
   if N > 1 then SortByAt(Keys, 0, N - 1);

@@ -200,6 +200,11 @@ class ClientChecks:
         self.assertEqual(sorted(db.find("PEOPLE", 2, "Rome")), ["2", "3"])
         self.assertEqual(db.find_range("PEOPLE", 3, "8", "45"), ["1", "2"])
         self.assertEqual(db.find_prefix("PEOPLE", 2, "Par"), ["1", "3"])
+        self.assertEqual(db.count_find("PEOPLE", 2, "Rome"), 2)
+        self.assertEqual(db.count_range("PEOPLE", 3, "8", "45"), 2)
+        self.assertEqual(db.count_range("PEOPLE", 2, "P", "S"), 3)     # Cy once, with Paris and Rome
+        self.assertEqual(db.count_prefix("PEOPLE", 2, "Par"), 2)
+        self.assertEqual(db.count_find("PEOPLE", 2, "Oslo"), 0)
         with self.assertRaises(mvmini.MvError) as e:
             db.find("PEOPLE", 1, "Ann")
         self.assertEqual(e.exception.status, mvmini.MV_NO_INDEX)

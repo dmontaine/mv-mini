@@ -219,7 +219,7 @@ if ($Action -eq 'release') {
                 if (-not $n.StartsWith("$name/")) { $bad += "outside $name/: $n" }
                 if ($rel.StartsWith('tests/') -and -not $rel.EndsWith('.pas')) { $bad += "not a test source: $n" }
                 if ($rel.StartsWith('bin/') -and $rel.Substring(4) -notin ($programs + $dlls)) { $bad += "not a release program: $n" }
-                if ($rel -match '(\.mvf|\.mvj|\.token|\.key|\.o|\.ppu|\.compiled|\.sock|mvmini\.lock|\.pfx|\.p12)$') { $bad += "not for release: $n" }
+                if ($rel -match '(\.mvf|\.mvj|\.mvx|\.token|\.key|\.o|\.ppu|\.compiled|\.sock|mvmini\.lock|\.pfx|\.p12)$') { $bad += "not for release: $n" }
             }
             # this machine's user, home folder and name, as ASCII or UTF-16, in any file (programs included)
             $needles = @($env:USERPROFILE, "\Users\$env:USERNAME\", "/Users/$env:USERNAME/", "/home/$env:USERNAME/",

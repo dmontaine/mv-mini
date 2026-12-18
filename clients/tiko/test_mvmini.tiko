@@ -245,7 +245,7 @@ sub TestNumbers( )
     N_( CMD_BEGIN ) : N_( CMD_COMMIT ) : N_( CMD_ROLLBACK ) : N_( CMD_INTXN ) : N_( CMD_LOCKSHARED )
     N_( CMD_LOCKFILE ) : N_( CMD_UNLOCKFILE ) : N_( CMD_WATCH ) : N_( CMD_UNWATCH ) : N_( CMD_WAITCHANGE )
     N_( CMD_STATS ) : N_( CMD_SETFILESYNC ) : N_( CMD_SETLIMITS ) : N_( CMD_FILEINFO ) : N_( CMD_NEXTSEQ )
-    N_( CMD_SETSEQ ) : N_( CMD_GETDICT ) : N_( CMD_BACKUP ) : N_( CMD_SETAUDIT ) : N_( CMD_GETAUDIT )
+    N_( CMD_SETSEQ ) : N_( CMD_GETDICT ) : N_( CMD_BACKUP ) : N_( CMD_SETAUDIT ) : N_( CMD_GETAUDIT ) : N_( CMD_FINDCOUNT )
     N_( MV_OK ) : N_( MV_NOT_FOUND ) : N_( MV_LOCKED ) : N_( MV_NOT_LOCKED ) : N_( MV_NO_FILE )
     N_( MV_FILE_EXISTS ) : N_( MV_BAD_NAME ) : N_( MV_BAD_UTF8 ) : N_( MV_NO_INDEX ) : N_( MV_INDEX_EXISTS )
     N_( MV_NOT_OPEN ) : N_( MV_ALREADY_OPEN ) : N_( MV_IN_USE ) : N_( MV_IO ) : N_( MV_CORRUPT )
@@ -254,7 +254,7 @@ sub TestNumbers( )
     N_( MV_NO_TRANSACTION ) : N_( MV_IN_TRANSACTION ) : N_( MV_REFUSED ) : N_( MV_VERSION ) : N_( MV_USER )
     N_( MV_SYNC_DEFAULT ) : N_( MV_SYNC_ON ) : N_( MV_SYNC_OFF )
     #undef N_
-    EqN( mvmini.CMD_LAST, mvmini.CMD_GETAUDIT + 1, "CMD_LAST follows the last command" )
+    EqN( mvmini.CMD_LAST, mvmini.CMD_FINDCOUNT + 1, "CMD_LAST follows the last command" )
 
     dim as Array( of string ) theirs
     dim as Map( of string, long ) theirValue
@@ -582,6 +582,13 @@ sub TestIndexesAndDictionary( byref where as const string )
     Eq( ids, "1" & FM & "2", "FindRange, numeric" )
     discard db.FindPrefix( "PEOPLE", 2, "Par", ids )
     Eq( ids, "1" & FM & "3", "FindPrefix" )
+    dim as long cnt
+    discard db.CountRange( "PEOPLE", 2, "P", "S", cnt )
+    EqN( cnt, 3, "CountRange: a record with two values in the range counts once" )
+    discard db.CountFind( "PEOPLE", 2, "Rome", cnt )
+    EqN( cnt, 2, "CountFind" )
+    discard db.CountPrefix( "PEOPLE", 2, "Par", cnt )
+    EqN( cnt, 2, "CountPrefix" )
     EqN( db.Find( "PEOPLE", 1, "Ann", ids ), mvmini.MV_NO_INDEX, "Find with no index" )
     EqN( db.DefineField( "PEOPLE", "CITY", 2, "", "", "where they live" ), mvmini.MV_OK, "DefineField" )
     dim as string names, o, i_, d, f_, os_, is_, ds_

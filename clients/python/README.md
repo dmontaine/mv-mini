@@ -46,7 +46,7 @@ The MV Mini names in snake case: `read`, `read_u`, `write`, `write_u`, `delete`,
 `write_v`, `read_many`, `write_many`, `read_stamp`, `write_if`, `select_all`, `select_page`, `count`,
 `next_id`, `next_seq`, `set_seq`, `lock`, `lock_shared`, `unlock`, `lock_file`, `unlock_file`,
 `unlock_all`, `begin_transaction`, `commit`, `rollback`, `in_transaction`, `create_index`,
-`delete_index`, `list_indexes`, `find`, `find_range`, `find_prefix`, `define_field`, `remove_field`,
+`delete_index`, `list_indexes`, `find`, `find_range`, `find_prefix`, `count_find`, `count_range`, `count_prefix`, `define_field`, `remove_field`,
 `list_fields`, `get_field`, `get_dictionary`, `create_file`, `delete_file`, `list_files`, `compact`,
 `set_file_sync`, `set_limits`, `file_info`, `watch`, `unwatch`, `wait_change`, `call`,
 `list_extensions`, `stats`, `backup`, `set_audit`, `get_audit`, `ping`.

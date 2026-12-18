@@ -12,8 +12,8 @@
     </CompilerOptions>
     <Description Value="MV Mini for Lazarus: TMvDatabase (through mvmini-server over TCP, TLS or a Unix socket), TMvEmbeddedDb (a data folder opened in the program itself) and TMvService (serving it), the record functions, conversions, CSV and JSON.  Add it to a project (Project Inspector, Add, New Requirement, mvmini_client) and write: uses MvMini; (and MvEmbedded for a folder).  A program using MvEmbedded needs cthreads first in its uses, as Lazarus projects have on Unix."/>
     <License Value="BSD 2-Clause (see LICENSE in the MV Mini sources)."/>
-    <Version Major="0" Minor="2"/>
-    <Files Count="10">
+    <Version Major="0" Minor="3"/>
+    <Files Count="12">
       <Item1>
         <Filename Value="mvmini.pas"/>
         <UnitName Value="MvMini"/>
@@ -54,6 +54,14 @@
         <Filename Value="mvembedded.pas"/>
         <UnitName Value="MvEmbedded"/>
       </Item10>
+      <Item11>
+        <Filename Value="mvbtree.pas"/>
+        <UnitName Value="MvBTree"/>
+      </Item11>
+      <Item12>
+        <Filename Value="mvkeymap.pas"/>
+        <UnitName Value="MvKeyMap"/>
+      </Item12>
     </Files>
     <RequiredPkgs Count="1">
       <Item1>

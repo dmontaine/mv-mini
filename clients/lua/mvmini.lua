@@ -28,7 +28,7 @@ local R = require "mvrec"
 
 local M = {}
 for k, v in pairs(R) do M[k] = v end
-M.CLIENT_VERSION = "0.2.1"     -- the MV Mini release it follows
+M.CLIENT_VERSION = "0.3.0"     -- the MV Mini release it follows
 M.PROTOCOL = 2                 -- the wire protocol it speaks
 M.MIN_PROTOCOL = 1             -- the oldest server protocol it works with
 M.MAX_FRAME = 300 * 1024 * 1024
@@ -80,7 +80,7 @@ for i, name in ipairs {
     "LISTFIELDS", "CALL", "LISTEXT", "PING", "READMANY", "WRITEMANY", "READSTAMP", "WRITEIF",
     "SELECTPAGE", "FINDRANGE", "FINDPREFIX", "BEGIN", "COMMIT", "ROLLBACK", "INTXN", "LOCKSHARED",
     "LOCKFILE", "UNLOCKFILE", "WATCH", "UNWATCH", "WAITCHANGE", "STATS", "SETFILESYNC", "SETLIMITS",
-    "FILEINFO", "NEXTSEQ", "SETSEQ", "GETDICT", "BACKUP", "SETAUDIT", "GETAUDIT",
+    "FILEINFO", "NEXTSEQ", "SETSEQ", "GETDICT", "BACKUP", "SETAUDIT", "GETAUDIT", "FINDCOUNT",
 } do CMD[name] = i end
 M.CMD = CMD
 
@@ -638,6 +638,15 @@ end
 function Database:find(file, field, value) return self:_ids(CMD.FIND, file, field, value) end
 function Database:find_range(file, field, lo, hi) return self:_ids(CMD.FINDRANGE, file, field, lo, hi) end
 function Database:find_prefix(file, field, prefix) return self:_ids(CMD.FINDPREFIX, file, field, prefix) end
+--- How many records find, find_range or find_prefix would list (0 when none), without listing them.
+function Database:_count(kind, file, field, a, b)
+    local s, msg, st = self:_first(CMD.FINDCOUNT, file, field, kind, a, b)
+    if not s then return nil, msg, st end
+    return tonumber(s) or 0
+end
+function Database:count_find(file, field, value) return self:_count("V", file, field, value, "") end
+function Database:count_range(file, field, lo, hi) return self:_count("R", file, field, lo, hi) end
+function Database:count_prefix(file, field, prefix) return self:_count("P", file, field, prefix, "") end
 
 -- ---- the dictionary
 

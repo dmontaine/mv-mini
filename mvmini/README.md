@@ -15,7 +15,9 @@ top of each unit describes it in full, and the book (`book/Using-MV-Mini.pdf`) d
 | `MvLua` (`mvlua.pas`) | Lua commands (`--lua-dir`): a Lua 5.4 state per session, the step and memory limits, the sandbox; Lua is loaded with `dlopen` only when enabled | used through `EnableLua` |
 | `MvProto` (`mvproto.pas`) | the commands, the one dispatcher every call goes through, lock and change waits, and the wire format | used by the rest |
 | `MvEngine` (`mvengine.pas`) | one open database folder: the catalog, locks and their queues, transactions and the journal, indexes, the dictionary, watches, audit, backup, hooks, group commit | used by the rest; the type of a write hook (`TMvBeforeWrite`, `TMvAfterWrite`) |
-| `MvStore` (`mvstore.pas`) | one file's append-only log: CRC-32 entries, recovery after a crash, growing ahead, compaction, deferred flushes | used by `MvEngine` |
+| `MvStore` (`mvstore.pas`) | one file's append-only log: CRC-32 entries, recovery after a crash, growing ahead, compaction, deferred flushes, the saved id map (`NAME.mvx`) | used by `MvEngine` |
+| `MvKeyMap` (`mvkeymap.pas`) | a file's id map: where each record's latest entry is, packed in one block | used by `MvStore` |
+| `MvBTree` (`mvbtree.pas`) | the indexes: a B+tree of packed pages, with counts for `Count*` | used by `MvEngine` |
 | `mvmini_client.pas`, `mvmini_client.lpk` | the Lazarus package of the units; Lazarus writes the `.pas` | Lazarus projects |
 
 The units depend on each other in one direction only: `MvMini` ← `MvEngine` ← `MvProto`,
