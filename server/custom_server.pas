@@ -11,7 +11,7 @@ program custom_server;
 {$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF}
 
 uses
-  {$IFDEF UNIX}cthreads, cmem,{$ENDIF}      { cmem: see mvmini_server.pas }
+  {$IFDEF UNIX}cmem, cthreads,{$ENDIF}      { cmem: see mvmini_server.pas }
   SysUtils, MvMini, MvServe, ExtUtil, Orders, Accounts, Search, BookKeys;
 
 var

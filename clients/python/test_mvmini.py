@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -363,6 +364,22 @@ class ConversionTests(unittest.TestCase):
 
 
 PROGRAMS = os.path.join(HERE, "programs")
+
+
+class SavedTokenTests(unittest.TestCase):
+    def test_saved_token(self):
+        with tempfile.TemporaryDirectory(prefix="mvmini-saved-") as d:
+            os.mkdir(os.path.join(d, "MV Mini"))
+            with open(os.path.join(d, "MV Mini", "tokens"), "w", newline="") as f:
+                f.write("# mine\r\n127.0.0.1:7171 one\r\ntls:dbhost:7171 two words\r\n")
+            with unittest.mock.patch.dict(os.environ, APPDATA=d):
+                with unittest.mock.patch.object(mvmini.os, "name", "nt"):
+                    got = [mvmini.saved_token(w) for w in
+                           ("127.0.0.1:7171", "LOCALHOST:7171", "[::1]:7171", "tls:dbhost:7171", "dbhost:7171", "127.0.0.1:7172")]
+                with unittest.mock.patch.object(mvmini.os, "name", "posix"):
+                    linux = mvmini.saved_token("127.0.0.1:7171")
+        self.assertEqual(got, ["one", "one", "one", "two words", "", ""])
+        self.assertEqual(linux, "")
 
 
 class ProgramChecks:

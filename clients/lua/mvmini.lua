@@ -28,7 +28,7 @@ local R = require "mvrec"
 
 local M = {}
 for k, v in pairs(R) do M[k] = v end
-M.CLIENT_VERSION = "0.3.0"     -- the MV Mini release it follows
+M.CLIENT_VERSION = "0.3.0.1"     -- the MV Mini release it follows
 M.PROTOCOL = 2                 -- the wire protocol it speaks
 M.MIN_PROTOCOL = 1             -- the oldest server protocol it works with
 M.MAX_FRAME = 300 * 1024 * 1024
@@ -390,13 +390,37 @@ function M.connect(where, opts)
     return db
 end
 
+--- On Windows, the token saved for the server at where in %APPDATA%\MV Mini\tokens (by a server
+--- started on this computer, or by mvtoken.exe); nil when there is none, and on Linux.
+function M.saved_token(where)
+    local dir = os.getenv("APPDATA")
+    if package.config:sub(1, 1) ~= "\\" or not dir then return nil end
+    local function key(w)
+        w = w:lower()
+        local tls, host, port = "", w:match("^(.*)(:[^:]*)$")
+        if not host then return w end
+        if host:sub(1, 4) == "tls:" then tls, host = "tls:", host:sub(5) end
+        if host == "localhost" or host == "[::1]" or host == "::1" then host = "127.0.0.1" end
+        return tls .. host .. port
+    end
+    local f = io.open(dir .. "\\MV Mini\\tokens", "r")
+    if not f then return nil end
+    local found
+    for line in f:lines() do
+        local at, token = line:match("^([^#%s]%S*) +(.-)%s*$")
+        if at and token ~= "" and key(at) == key(where) then found = token break end
+    end
+    f:close()
+    return found
+end
+
 --- connect, the way the MV Mini tools do: where, else $MVMINI_WHERE, else 127.0.0.1:7171;
---- the token from $MVMINI_TOKEN; TLS roots from $MVMINI_TLS_CA.
+--- the token from $MVMINI_TOKEN (on Windows, else saved_token); TLS roots from $MVMINI_TLS_CA.
 function M.connect_env(where, opts)
     opts = opts or {}
     where = where or os.getenv("MVMINI_WHERE") or "127.0.0.1:7171"
     if where == "" then where = "127.0.0.1:7171" end
-    opts.token = opts.token or os.getenv("MVMINI_TOKEN") or ""
+    opts.token = opts.token or os.getenv("MVMINI_TOKEN") or M.saved_token(where) or ""
     local ca = os.getenv("MVMINI_TLS_CA")
     if opts.ca_file == nil and ca and ca ~= "" then opts.ca_file = ca end
     return M.connect(where, opts)

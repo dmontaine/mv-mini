@@ -296,7 +296,7 @@ begin
   Db := TMvDatabase.Create;
   Db2 := TMvDatabase.Create;
   EqN(Db.ConnectTo(Where, TOKEN), MV_OK, 'ConnectTo ' + Db.LastError);
-  Eq(Db.ServerVersion, '0.3.0', 'ServerVersion');
+  Eq(Db.ServerVersion, '0.3.0.1', 'ServerVersion');
   EqN(Db.CreateFile('C'), MV_OK, 'CreateFile');
   EqN(Db.CreateFile('C'), MV_FILE_EXISTS, 'CreateFile twice');
   EqN(Db.Write('C', '1', 'Ann Lee' + FM + 'Paris' + VM + 'Lyon'), MV_OK, 'Write');

@@ -9,7 +9,7 @@ interface
 
 uses
   MvMini, MvTls, MvStore, MvEngine, MvProto, MvExt, MvLua, MvTlsServer, 
-  MvServe, MvEmbedded, MvBTree, MvKeyMap, LazarusPackageIntf;
+  MvServe, MvEmbedded, MvBTree, MvKeyMap, MvSaved, LazarusPackageIntf;
 
 implementation
 

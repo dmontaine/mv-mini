@@ -10,7 +10,7 @@
       ./build.sh test          (or bin/selftest)
 
   It works in a temporary folder of its own ($TMPDIR, else /tmp), which it removes, and serves
-  on ports 7701-7708.  The TLS tests need openssl and the Lua tests Lua 5.4; each set is skipped
+  on ports 7701-7709.  The TLS tests need openssl and the Lua tests Lua 5.4; each set is skipped
   without them.  Prints "MV Mini selftest: N passed, M failed" and exits 1 when M > 0. }
 program selftest;
 
@@ -19,8 +19,8 @@ program selftest;
 {$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF}
 
 uses
-  {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, {$IFDEF UNIX}BaseUnix, Unix, Linux, {$ELSE}MvOs, MvTls, ctypes, {$ENDIF}Sockets, MvMini, MvEngine, MvStore, MvProto, MvExt, MvServe,
+  {$IFDEF UNIX}cthreads,{$ELSE}Windows,{$ENDIF}
+  Classes, SysUtils, {$IFDEF UNIX}BaseUnix, Unix, Linux, {$ELSE}MvOs, MvTls, MvSaved, ctypes, {$ENDIF}Sockets, MvMini, MvEngine, MvStore, MvProto, MvExt, MvServe,
   MvEmbedded, MvBTree, MvKeyMap, Generics.Collections, Orders, Accounts, Search, BookKeys;
 
 const
@@ -32,6 +32,7 @@ const
   PORT_TLS = 7706;
   PORT_LIMIT = 7707;     { the HELLO deadline, frame claims, accept back-off }
   PORT_STOP = 7708;      { StopServe }
+  PORT_SAVED = 7709;     { a token saved for the address (Windows) }
 {$IFDEF UNIX}
   MSG_NOSIGNAL_ = $4000;
 {$ELSE}
@@ -2367,6 +2368,63 @@ begin
 end;
 
 {$IFDEF WINDOWS}
+{ MvSaved: tokens kept by address in %APPDATA%\MV Mini\tokens, here a folder of the test's own (its name
+  outside every Western code page), and the programs' way of connecting with one }
+procedure TestSavedTokens(const AppData, Dir: string);
+var
+  Was: array[0..32767] of WideChar;
+  WasTok: array[0..32767] of WideChar;
+  HadTok, Known: Boolean;
+  Svc: TMvService;
+  Db: TMvDatabase;
+  Why, F: string;
+begin
+  Was[0] := #0;
+  Windows.GetEnvironmentVariableW('APPDATA', @Was[0], Length(Was));
+  HadTok := Windows.GetEnvironmentVariableW('MVMINI_TOKEN', @WasTok[0], Length(WasTok)) > 0;
+  Windows.SetEnvironmentVariableW('MVMINI_TOKEN', nil);
+  FpMkdir(AppData, &700);
+  Windows.SetEnvironmentVariableW('APPDATA', PWideChar(UTF8Decode(AppData)));
+  try
+    F := SavedTokensFile;
+    Check((SavedToken('127.0.0.1:7171') = '') and (SavedWheres = ''), 'no token saved yet');
+    Check(SaveToken('localhost:7171', 'one', Why), 'a token saved: ' + Why);
+    Check(not OthersMayUse(F, Known) and Known, 'its file is the user''s alone');
+    CheckEq(SavedToken('127.0.0.1:7171'), 'one', 'localhost is 127.0.0.1');
+    CheckEq(SavedToken('[::1]:7171'), 'one', 'and so is [::1]');
+    CheckEq(SavedToken('127.0.0.1:7172'), '', 'not another port''s');
+    CheckEq(SavedToken('tls:127.0.0.1:7171'), '', 'nor the TLS address''s');
+    Check(SaveToken('tls:DBhost:7171', 'two words', Why), 'a second: ' + Why);
+    Check(SaveToken('127.0.0.1:7171', 'three', Why), 'the first replaced: ' + Why);
+    CheckEq(SavedToken('localhost:7171'), 'three', 'its new token');
+    CheckEq(SavedToken('tls:dbhost:7171'), 'two words', 'the second untouched');
+    CheckEq(SavedWheres, 'tls:dbhost:7171'#10'127.0.0.1:7171'#10, 'the addresses');
+    Check(not SaveToken('127.0.0.1:7171', 'a'#10'b', Why), 'a token of two lines is refused');
+    CheckEq(EnvToken('localhost:7171'), 'three', 'EnvToken: the saved one');
+    Windows.SetEnvironmentVariableW('MVMINI_TOKEN', 'mine');
+    CheckEq(EnvToken('localhost:7171'), 'mine', 'EnvToken: MVMINI_TOKEN comes first');
+    Windows.SetEnvironmentVariableW('MVMINI_TOKEN', nil);
+    Svc := StartService(Dir, '127.0.0.1', PORT_SAVED, 'saved-token-0123456789');
+    if Svc <> nil then
+    begin
+      Db := TMvDatabase.Create;
+      try
+        CheckSt(Db.ConnectEnv('127.0.0.1:' + IntToStr(PORT_SAVED)), MV_DENIED, 'ConnectEnv with none saved');
+        Check(SaveToken('127.0.0.1:' + IntToStr(PORT_SAVED), 'saved-token-0123456789', Why), 'saved for it: ' + Why);
+        CheckSt(Db.ConnectEnv('localhost:' + IntToStr(PORT_SAVED)), MV_OK, 'ConnectEnv with the saved token');
+        Db.Close;
+      finally
+        Db.Free;
+        Svc.Free;
+      end;
+    end;
+    Check(SaveToken('127.0.0.1:7171', '', Why) and (SavedToken('127.0.0.1:7171') = '') and (SavedToken('tls:dbhost:7171') <> ''), 'one taken out, the others kept');
+  finally
+    Windows.SetEnvironmentVariableW('APPDATA', @Was[0]);
+    if HadTok then Windows.SetEnvironmentVariableW('MVMINI_TOKEN', @WasTok[0]);
+  end;
+end;
+
 { Windows: a junction is a link, as lstat says on Linux: removing a folder that holds one removes
   the junction, never what it points at }
 procedure TestWindowsLinks(const Dir26: string);
@@ -3647,6 +3705,8 @@ begin
     TestDamagedRecord(Tmp + '/db31');
 {$IFDEF WINDOWS}
     TestWindowsLinks(Tmp + '\db26');
+    Check((GetTextCodePage(Output) = CP_UTF8) and (GetTextCodePage(StdErr) = CP_UTF8), 'a program writes UTF-8 whatever the console''s code page');
+    TestSavedTokens(Tmp + '\приложение', Tmp + '\db32');
 {$ENDIF}
     TestUnixSocket(Tmp + '/db4', Tmp + '/mvmini.sock');
     TestSessionsAndHooks(Tmp + '/db7', Tmp + '/db8');

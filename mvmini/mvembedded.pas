@@ -166,7 +166,7 @@ function OpenWhereEnv(const Where: string; out Db: TMvDatabase; const Default: s
 
 implementation
 
-uses MvProto, MvExt, MvServe, MvLua;
+uses MvProto, MvExt, MvServe, MvLua, MvSaved;
 
 { ---------------------------------------------------------------- TMvEmbeddedDb }
 
@@ -475,8 +475,11 @@ begin
 end;
 
 function OpenWhereEnv(const Where: string; out Db: TMvDatabase; const Default: string): LongInt;
+var
+  W: string;
 begin
-  Result := OpenWhere(DefaultWhere(Where, Default), GetEnvironmentVariable('MVMINI_TOKEN'), Db,
+  W := DefaultWhere(Where, Default);
+  Result := OpenWhere(W, EnvToken(W), Db,
                       GetEnvironmentVariable('MVMINI_TLS_CA'));
 end;
 

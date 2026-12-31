@@ -33,7 +33,7 @@ print(mvmini.extract(db:read("CUSTOMERS", "C1"), 1))
 db:close()
 ```
 
-- **Addresses:** `"HOST:PORT"`, `"tls:HOST:PORT"` (with `{ ca_file = ... }`) and `"unix:/PATH"`. `mvmini.connect_env()` reads `$MVMINI_WHERE` and `$MVMINI_TOKEN`.
+- **Addresses:** `"HOST:PORT"`, `"tls:HOST:PORT"` (with `{ ca_file = ... }`) and `"unix:/PATH"`. `mvmini.connect_env()` reads `$MVMINI_WHERE` and `$MVMINI_TOKEN` (on Windows, else the token saved for that server).
 - **Errors** come back as `nil, message, status`. Wrap a call in `assert(...)`, or test the result.
 - **Records** are strings. A missing record read with `read_many` is `false`.
 - **Transactions:** `db:transaction(function(d) ... end)` commits, or rolls back on an error or on a `nil, msg` return.

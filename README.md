@@ -24,18 +24,17 @@ mvmini-hello ./other-data       # the same program, embedded: it opens the folde
 
 ### On Windows
 
-MV Mini runs on 64-bit Windows 10 (version 1903 or later) and Windows 11. The release `win-mvmini-VERSION.zip` is unpacked and run from its folder; nothing is installed. In PowerShell:
+MV Mini runs on 64-bit Windows 10 (version 1903 or later) and Windows 11. The installer, `win-mvmini-VERSION-setup.exe`, puts it in a folder you choose, adds the server to the Start menu and, if you like, the programs to `Path`; its uninstaller leaves your databases alone. Or unpack `win-mvmini-VERSION.zip` and run it from its folder. In PowerShell:
 
 ```powershell
-Expand-Archive win-mvmini-0.3.0.zip .
-cd win-mvmini-0.3.0
+Expand-Archive win-mvmini-0.3.0.1.zip .
+cd win-mvmini-0.3.0.1
 .\bin\hello.exe .\hello-data                    # embedded: it opens the folder itself
 .\bin\mvmini-server.exe .\data                  # the server, in a window of its own
 ```
 
 ```powershell
-$env:MVMINI_TOKEN = Get-Content .\data\server.token      # in another window, in the same folder
-.\bin\hello.exe 127.0.0.1:7171
+.\bin\hello.exe 127.0.0.1:7171                  # in another window: the server saved its token for you
 ```
 
 A data folder works on both systems unchanged. Unix sockets, systemd and the nginx examples are for Linux. Chapter 17 of the book covers Windows in full, and [WINDOWS.md](WINDOWS.md) covers building there.
@@ -113,7 +112,7 @@ mvmini-server /var/lib/mvmini/data --host 0.0.0.0 --token-file /etc/mvmini/token
 ```
 
 * Each connection is a session with its own thread, locks and transaction.
-* TCP always needs a token, loopback included. Without `--token-file` or `MVMINI_TOKEN`, the server makes one in `FOLDER/server.token` (mode 0600) and prints where it is.
+* TCP always needs a token, loopback included. Without `--token-file` or `MVMINI_TOKEN`, the server makes one in `FOLDER/server.token` (mode 0600) and prints where it is. On Windows it also saves it for your own programs, and `mvtoken save HOST:PORT FILE` saves the token of any other server, so nothing need be set in a new window.
 * A Unix socket admits the server's own user, root and those named with `--allow-uid` and `--allow-gid`. It needs a token only if the server was given one.
 * With `--admin-token-file`, only admin sessions may `DeleteFile`, `SetFileSync`, `SetLimits`, `Backup` and `SetAudit`. `--tokens-file` gives each application its own token (`NAME TOKEN [admin]` a line).
 * TLS (`--tls-cert`, `--tls-key`) uses the system's OpenSSL 3. Clients connect to `tls:HOST:PORT`; the tools read the certificate to trust from `$MVMINI_TLS_CA`.

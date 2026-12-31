@@ -271,6 +271,19 @@ local ok_main, err_main = pcall(function()
     eq(mvmini.json_decode(mvmini.json_string("t\tq\"\1")), "t\tq\"\1", "json_string and back")
     check(mvmini.id_less("9", "10") and mvmini.id_less("10", "A") and not mvmini.id_less("b", "B"), "id_less")
 
+    -- ---------------------------------------------------------------- a saved token (Windows; made believe here)
+    eq(mvmini.saved_token("127.0.0.1:7171"), nil, "saved_token: none on Linux")
+    local config, getenv = package.config, os.getenv
+    package.config = "\\" .. config:sub(2)
+    os.getenv = function(n) if n == "APPDATA" then return tmp .. "/appdata" end return getenv(n) end
+    local tf = io.open(tmp .. "/appdata\\MV Mini\\tokens", "w")
+    tf:write("# mine\r\n127.0.0.1:7171 one\r\ntls:dbhost:7171 two words\r\n"); tf:close()
+    eq(mvmini.saved_token("LOCALHOST:7171"), "one", "saved_token: localhost is 127.0.0.1")
+    eq(mvmini.saved_token("[::1]:7171"), "one", "saved_token: and so is [::1]")
+    eq(mvmini.saved_token("tls:dbhost:7171"), "two words", "saved_token: the TLS address")
+    eq(mvmini.saved_token("dbhost:7171"), nil, "saved_token: not the same address without TLS")
+    package.config, os.getenv = config, getenv
+
     -- ---------------------------------------------------------------- Lua commands on the server
     local lw = start("luasrv", "--lua-dir " .. HERE .. "/../../extensions/lua --lua-path " .. HERE)
     local ld = mvmini.connect(lw, { token = TOKEN })

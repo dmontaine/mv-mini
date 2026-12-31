@@ -29,6 +29,18 @@ book, `book/Using-MV-Mini.pdf`. This file is about building from source.
 builds, then runs `selftest`, `test_mvmini`, the library's C test (when MSYS2's gcc is installed) and the Python client's tests
 (when Python runs).
 
+## The installer
+
+```powershell
+.\build.ps1 release
+```
+
+```powershell
+.\build.ps1 installer
+```
+
+`installer` makes `dist\win-mvmini-VERSION-setup.exe` from the zip that `release` made, with Inno Setup 7 and `windows\mvmini.iss`.
+
 ## The DLLs
 
 ```powershell

@@ -249,7 +249,7 @@ fpc -O2 -Fu/path/to/MV-Mini/mvmini myprog.pas                     # from the sou
 <pre class="code">mvmini-server ./served-data &amp;                  # prints where it put its token
 export MVMINI_TOKEN=$(cat served-data/server.token)
 bin/hello 127.0.0.1:7171</pre>
-<div class="windows"><b>On Windows.</b> A folder is written <code>.\data</code>, <code>C:\data</code> or <code>data</code>; a backslash or a drive letter makes it a folder. Start the server in a window of its own, then give the client its token with <code>$env:MVMINI_TOKEN = Get-Content .\served-data\server.token</code>.</div>
+<div class="windows"><b>On Windows.</b> A folder is written <code>.\data</code>, <code>C:\data</code> or <code>data</code>; a backslash or a drive letter makes it a folder. Start the server in a window of its own. Its token is saved for your own programs, so there is nothing to set (chapter 17).</div>
 <p>In your own program, <code>OpenWhere( Where, Token, Db )</code> does the same, with the token given; the <code>TMvDatabase</code> it makes is yours to free. Or say which you mean:</p>
 <pre class="code">Db := TMvEmbeddedDb.Create;    Db.Open('./data');                                   { embedded }
 Db := TMvDatabase.Create;      Db.ConnectTo('127.0.0.1:7171', Token);               { a server }
@@ -603,7 +603,7 @@ N := Db.FieldNo('BOOKS', 'title');                    { 1: names match in any ca
 <li>TCP always needs a token, loopback included: every user of the machine can reach loopback. Given none, <code>mvmini-server</code> makes a random one into <code>FOLDER/server.token</code> (mode 0600), keeps it for later starts and prints where it is; a client of the same user reads it with <code>export MVMINI_TOKEN=$(cat FOLDER/server.token)</code>. A token file that other users may read is refused. In your own server, <code>NewToken</code> (unit <code>MvServe</code>) makes one.</li>
 <li>To make a token:
 <pre class="code">umask 077; head -c 24 /dev/urandom | base64 &gt; /etc/mvmini/token</pre></li>
-<li>The example programs and tools read the token from <code>MVMINI_TOKEN</code>; your own program passes it to <code>ConnectTo</code>.</li>
+<li>The example programs and tools read the token from <code>MVMINI_TOKEN</code> (on Windows, else from the tokens saved for you: chapter 17); your own program passes it to <code>ConnectTo</code>.</li>
 <li><code>--admin-token-file</code> sets a second token, the admin token. When one is set, only its sessions may <code>DeleteFile</code>, <code>SetFileSync</code>, <code>SetLimits</code>, <code>Backup</code> and <code>SetAudit</code>; sessions with the other token get <code>MV_DENIED</code> for those. Without one, the single token may do everything.</li>
 <li>With <code>--backup-dir DIR</code>, a client's <code>Backup('name')</code> takes a plain folder name and makes it inside <code>DIR</code>. Without one, a client may back up to any path the server can write.</li>
 <li><code>--tokens-file FILE</code>, in place of the two token files above, gives each application its own token: a line each, <code>NAME TOKEN</code> or <code>NAME TOKEN admin</code>. Delete a line and restart to shut that application out. The audit trail names the application, and when no line says <code>admin</code>, every token may do everything. Your own server passes the same lines as its token.</li>
@@ -1076,10 +1076,21 @@ print mvmini.Extract( rec, 2 )</pre>
 <li><b>Free Pascal 3.2</b> for win64, on its own or with Lazarus, only to build from source or to compile your own programs.</li>
 </ul>
 
+<h2>With the installer</h2>
+<p><code>win-mvmini-<!--VERSION-->-setup.exe</code> installs MV Mini for you alone and needs no administrator's rights. It asks for three things:</p>
+<ul>
+<li>the folder for the programs;</li>
+<li>the folder for your databases, which must be apart from the programs. <code>mvmini-data</code> under your user folder is suggested;</li>
+<li>whether to add MV Mini's <code>bin</code> folder to your <code>Path</code>, so the programs run from any window you open afterwards. Some of their names are common words (<code>hello</code>, <code>library</code>, <code>bench</code>), so leave it out if you have programs of the same name.</li>
+</ul>
+<p>The Start menu then has <b>MV Mini Server</b>, which serves your database folder in a window until you close it, <b>MV Mini Browser</b> and this book. Nothing starts by itself when Windows does. A newer version installs over an older one.</p>
+<p>To remove MV Mini, use Settings, Apps, or <b>Uninstall MV Mini</b> in the Start menu. It takes the programs away and <code>bin</code> out of your <code>Path</code>. It never removes a database folder, and says where yours is.</p>
+<p>The installer is not signed, so Windows may ask whether to run it. To install without questions: <code>/VERYSILENT /DIR="C:\path" /DATADIR="C:\path"</code>, with <code>/TASKS=""</code> to leave <code>Path</code> alone.</p>
+
 <h2>From the release zip</h2>
 <pre class="code">Expand-Archive win-mvmini-<!--VERSION-->.zip .
 cd win-mvmini-<!--VERSION--></pre>
-<p>Nothing is installed. Unpack the zip into a folder of your own, for example under your user folder, and run the programs from its <code>bin\</code> folder: <code>mvmini-server.exe</code>, <code>custom-server.exe</code>, <code>mvcsv.exe</code>, <code>mvdict.exe</code>, <code>mvbank.exe</code>, <code>hello.exe</code> and the other example programs, and <code>mvbrowser.exe</code>. Add <code>bin\</code> to your <code>Path</code> to run them from anywhere. To remove MV Mini, delete the folder; your data folders are wherever you put them.</p>
+<p>The zip holds the same files, and nothing is installed. Unpack it into a folder of your own, for example under your user folder, and run the programs from its <code>bin\</code> folder: <code>mvmini-server.exe</code>, <code>custom-server.exe</code>, <code>mvcsv.exe</code>, <code>mvdict.exe</code>, <code>mvbank.exe</code>, <code>hello.exe</code> and the other example programs, and <code>mvbrowser.exe</code>. Add <code>bin\</code> to your <code>Path</code> to run them from anywhere. To remove MV Mini, delete the folder; your data folders are wherever you put them.</p>
 <p>The units, the clients and the examples are in the same places as in the Linux release (chapter 1). The Python client finds <code>libmvmini.dll</code> in <code>bin\</code> by itself, and the server finds its Lua files in <code>clients\lua</code>.</p>
 
 <h2>Building from source</h2>
@@ -1100,11 +1111,18 @@ C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed mingw-w64-ucrt-x86_64-gcc mak
 
 <h2>Running the server</h2>
 <pre class="code">.\bin\mvmini-server.exe .\data</pre>
-<p>Given no token, the server makes one into <code>.\data\server.token</code> and prints where it is. A client of the same user, in another window, reads it:</p>
-<pre class="code">$env:MVMINI_TOKEN = Get-Content .\data\server.token
-.\bin\hello.exe 127.0.0.1:7171</pre>
+<p>Given no token, the server makes one into <code>.\data\server.token</code> and prints where it is. It also saves it for your own programs, so a client in any other window needs nothing set:</p>
+<pre class="code">.\bin\hello.exe 127.0.0.1:7171</pre>
 <p>Ctrl+C stops the server cleanly, and so does closing its window in Windows Terminal: no new work is taken, running commands finish and the folder is closed, as SIGTERM does on Linux. MV Mini has no Windows service, so the server runs in a window, while you are logged in.</p>
 <p>MV Mini does not use Unix sockets on Windows. A server on the same machine is reached over TCP, on <code>127.0.0.1</code> and a port, with a token. A <code>unix:</code> address is refused, by the server and by the clients, and <code>--allow-uid</code> and <code>--allow-gid</code> have no effect.</p>
+
+<h2>Saved tokens</h2>
+<p>On Windows, MV Mini keeps a token for each server you use in <code>%APPDATA%\MV Mini\tokens</code>, a file only you, SYSTEM and Administrators can read. MV Mini's programs, <code>ConnectEnv</code>, <code>OpenWhereEnv</code> and <code>connect_env</code> in Python and Lua look there when <code>MVMINI_TOKEN</code> is not set. A token is only ever sent to the address it was saved for; <code>localhost</code>, <code>127.0.0.1</code> and <code>[::1]</code> count as one.</p>
+<p><code>mvmini-server</code> saves its token when it made the token itself, serves this computer and has no TLS. A token you give it with <code>--token-file</code>, or a server on another computer, you save with <code>mvtoken</code>:</p>
+<pre class="code">mvtoken save tls:dbhost:7171 token.txt     # the token in this file, for that server
+mvtoken list                               # the addresses, never the tokens
+mvtoken forget tls:dbhost:7171</pre>
+<p>In place of the file, <code>save</code> takes a server's data folder. A <code>MVMINI_TOKEN</code> that is set always comes first, so clear one you no longer mean.</p>
 
 <h2>Tokens and private files</h2>
 <p>Where Linux uses mode 0700 or 0600, Windows uses an access list. A data folder, its <code>server.token</code> and a backup folder get one that admits only you, SYSTEM and Administrators, with nothing inherited from the folder above. A token, admin token, tokens or TLS key file that anyone else may read, write or change is refused.</p>
@@ -1118,7 +1136,7 @@ icacls FILE /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:F"</pre>
 <p>To make a token of your own (in place of <code>head -c 24 /dev/urandom | base64</code>):</p>
 <pre class="code">$b = [byte[]]::new(24); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
 [Convert]::ToBase64String($b) | Set-Content token.txt</pre>
-<p>Then <code>--token-file token.txt</code> gives it to the server, and <code>$env:MVMINI_TOKEN = Get-Content token.txt</code> to the tools.</p>
+<p>Then <code>--token-file token.txt</code> gives it to the server, and <code>mvtoken save 127.0.0.1:7171 token.txt</code> to the tools.</p>
 
 <h2>TLS</h2>
 <p>Windows has no <code>openssl</code> command, so chapter 10's certificate is made in PowerShell 7 (Windows PowerShell 5.1 cannot write these files):</p>
@@ -1179,7 +1197,7 @@ Don't use <code>mvcsv</code> for this: CSV does not keep every record exactly (s
 <tr><td><code>TMvEmbeddedDb.RegisterHook(File, @Before [, @After])</code> <code>UnregisterHook(File)</code></td><td>hooks for this embedded database; <code>MV_BAD_ARGUMENT</code> when connected (chapter 13)</td></tr>
 <tr><td><code>Connect(Host [, Port = 7171 [, Token [, TimeoutMs = 5000]]])</code></td><td>through the service; Host may be <code>'unix:/path'</code>; <code>MV_DENIED</code> for a wrong token</td></tr>
 <tr><td><code>ConnectTo(Where [, Token [, CaFile [, TimeoutMs]]])</code></td><td><code>Connect</code> from <code>'HOST:PORT'</code>, <code>'tls:HOST:PORT'</code> or <code>'unix:PATH'</code></td></tr>
-<tr><td><code>ConnectEnv([Where])</code></td><td>as the tools: Where, else <code>$MVMINI_WHERE</code>, else 127.0.0.1:7171; the token from <code>$MVMINI_TOKEN</code>, roots from <code>$MVMINI_TLS_CA</code></td></tr>
+<tr><td><code>ConnectEnv([Where])</code></td><td>as the tools: Where, else <code>$MVMINI_WHERE</code>, else 127.0.0.1:7171; the token from <code>$MVMINI_TOKEN</code> (on Windows, else the saved one), roots from <code>$MVMINI_TLS_CA</code></td></tr>
 <tr><td><code>UseTls([CaFile [, ServerName]])</code></td><td>before <code>Connect</code>: TCP connections use TLS (chapter 10)</td></tr>
 <tr><td><code>Reconnect</code> <code>Ping</code> <code>ServerVersion</code></td><td>chapter 10</td></tr>
 <tr><td><code>Close</code></td><td>ends this session and releases its locks; also done by <code>Free</code>. An embedded database closes with its last session</td></tr>

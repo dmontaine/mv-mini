@@ -30,8 +30,9 @@ library libmvmini;
 
 uses
 {$IFDEF UNIX}
-  cthreads,       { first: thread variables for threads the library did not make }
-  cmem,           { the C library's malloc: one heap for every thread, the host's included }
+  cmem,           { first: the C library's malloc, one heap for every thread, the host's included; what cthreads
+                    allocates as it starts (fpc 3.2.4) must come from the heap that is there when it ends }
+  cthreads,       { thread variables for threads the library did not make }
 {$ENDIF}
   { Windows (libmvmini.dll): FPC's DLL entry gives a thread the host made its thread variables
     when it attaches, and FPC's own heap serves every thread }

@@ -2,7 +2,7 @@
   top to bottom without the form designer; mainform.lfm holds only the form itself.
 
   Connect      WHERE (HOST:PORT, tls:HOST:PORT or unix:/PATH; default $MVMINI_WHERE) and the
-               token (default $MVMINI_TOKEN; TLS roots from $MVMINI_TLS_CA)
+               token (default $MVMINI_TOKEN, on Windows else the one saved for that server; TLS roots from $MVMINI_TLS_CA)
   Files        every file; pick one to list its ids, 500 at a time (More for the next 500)
   Record       one row per field: its number, its dictionary name, and its value through the
                dictionary's output conversion.  Marks show as ] (values) and \ (subvalues).
@@ -19,7 +19,7 @@ unit MainForm;
 interface
 
 uses
-  Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, Grids, Dialogs, MvMini;
+  Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, Grids, Dialogs, MvMini, MvSaved;
 
 type
   TBrowserForm = class(TForm)
@@ -33,6 +33,7 @@ type
     Grid: TStringGrid;
     StatusLabel: TLabel;
     CurFile, CurId, LastId: string;
+    GivenFor, GivenToken: string;           { the token put in the box by itself, and the address it is for }
     Shown: TStringArray;                    { each row's value as first shown }
     DictNames, DictConvIn, DictConvOut: TStringArray;   { by field number - 1 }
     procedure ConnectClick(Sender: TObject);
@@ -110,7 +111,9 @@ begin
   TokenEdit.Parent := TopBar; TokenEdit.Constraints.MinWidth := 240;
   TokenEdit.BorderSpacing.Around := 4;
   TokenEdit.PasswordChar := '*';
-  TokenEdit.Text := GetEnvironmentVariable('MVMINI_TOKEN');
+  GivenFor := WhereEdit.Text;
+  GivenToken := EnvToken(GivenFor);
+  TokenEdit.Text := GivenToken;
   ConnectButton := MakeButton(TopBar, 'Connect', @ConnectClick);
 
   StatusLabel := TLabel.Create(Self);
@@ -210,6 +213,13 @@ begin
   FileList.Clear;
   IdList.Clear;
   Grid.RowCount := 1;
+  { another address, the token still the one put in for the last: its own, never the last one's }
+  if (TokenEdit.Text = '') or ((TokenEdit.Text = GivenToken) and (WhereEdit.Text <> GivenFor)) then
+  begin
+    GivenFor := WhereEdit.Text;
+    GivenToken := EnvToken(GivenFor);
+    TokenEdit.Text := GivenToken;
+  end;
   if Problem(Db.ConnectTo(WhereEdit.Text, TokenEdit.Text, GetEnvironmentVariable('MVMINI_TLS_CA'))) then Exit;
   if Problem(Db.ListFiles(Names)) then Exit;
   for I := 1 to DCount(Names, FM) do FileList.Items.Add(Part(Names, FM, I));

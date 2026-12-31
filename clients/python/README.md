@@ -90,7 +90,7 @@ And with a connection, the dictionary tools: `field_no`, `read_named`, `write_na
 `set_field_description`, `clear_dictionary`, `export_dictionary`, `import_dictionary` (every line
 is checked before anything changes), `copy_dictionary`, `field_names` and `check_record`.
 `connect_env(where=None)` opens a database the way the tools do: `where`, else `$MVMINI_WHERE`, else
-127.0.0.1:7171, with the token from `$MVMINI_TOKEN` and TLS roots from `$MVMINI_TLS_CA`; a folder
+127.0.0.1:7171, with the token from `$MVMINI_TOKEN` (on Windows, else the one saved for that server) and TLS roots from `$MVMINI_TLS_CA`; a folder
 is opened embedded (below).
 
 ## Embedded

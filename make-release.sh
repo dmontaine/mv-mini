@@ -23,7 +23,7 @@ git diff --quiet || { echo "make-release.sh: files differ from what git has stag
 tree="$(git write-tree)"
 [ -x bin/mvmini-server ] || { echo "make-release.sh: no bin/mvmini-server: run ./build.sh first" >&2; exit 1; }
 # the sources: what git holds, nothing untracked
-git archive "$tree" mvmini libmvmini server extensions examples programs tests lazarus service clients \
+git archive "$tree" mvmini libmvmini server extensions examples programs tests lazarus service clients windows \
     book/book.src.html book/assemble.py book/make-book.sh book/library-session.txt book/people.csv \
     book/mvbrowser.png book/Using-MV-Mini.pdf LICENSE LICENSE-docs README.md CHANGES.md WINDOWS.md \
     build.sh build.ps1 build-dlls.ps1 install.sh uninstall.sh make-release.sh | tar -x -C "$dst"

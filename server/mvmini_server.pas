@@ -11,7 +11,8 @@
   each: NAME TOKEN, or NAME TOKEN admin.  --backup-dir: a client's Backup names a plain folder,
   made inside DIR.  The token is read from --token-file (first line), or else from
   $MVMINI_TOKEN -- never from the command line.  Without either, on TCP, the server makes one
-  into FOLDER/server.token (mode 0600) and keeps it there for its next start.  A token file
+  into FOLDER/server.token (mode 0600) and keeps it there for its next start; on Windows it is
+  saved for the user's own programs too (MvSaved).  A token file
   other users may read is refused.  A Unix socket needs no token: it admits the server's own
   user, root and those given by --allow-uid / --allow-gid.  --no-sync: writes are not forced to
   disk one by one.  --tls-cert and --tls-key (PEM; the key in PKCS#8, which other users may not
@@ -33,8 +34,8 @@ program mvmini_server;
 uses
   { cmem: the C library's malloc, whose threads share their heaps -- FPC's own heap gives each
     thread pages of its own, about 110 KB of memory per idle connection }
-  {$IFDEF UNIX}cthreads, cmem, {$ENDIF}SysUtils, {$IFDEF UNIX}BaseUnix{$ELSE}MvOs{$ENDIF},
-  MvMini, MvEngine, MvProto, MvExt, MvServe, MvLua;
+  {$IFDEF UNIX}cmem, cthreads, {$ENDIF}SysUtils, {$IFDEF UNIX}BaseUnix{$ELSE}MvOs{$ENDIF},
+  MvMini, MvEngine, MvProto, MvExt, MvServe, MvLua{$IFDEF WINDOWS}, MvSaved{$ENDIF};
 
 procedure Usage;
 begin
@@ -253,7 +254,13 @@ var
   Md: LongWord;
   Fd: cint;
   W: TSsize;
+{$IFDEF WINDOWS}
+  Mine, Before: string;
+{$ENDIF}
 begin
+{$IFDEF WINDOWS}
+  Mine := '';
+{$ENDIF}
   Host := '127.0.0.1';
   Folder := '';
   TokenFile := '';
@@ -366,6 +373,22 @@ begin
     end;
     Token := TokenFrom(Tf);
     WriteLn('mvmini-server: no token given: clients use the one in ' + Tf);
+{$IFDEF WINDOWS}
+    { saved for the clients on this computer too (MvSaved), who then need nothing set }
+    if (TlsCert = '') and ((Host = '127.0.0.1') or (Host = '::1') or (LowerCase(Host) = 'localhost') or (Host = '0.0.0.0')) then
+    begin
+      Mine := '127.0.0.1:' + IntToStr(Port);
+      Before := SavedToken(Mine);
+      if Before = Token then Mine := ''
+      else if SaveToken(Mine, Token, Why) then
+        WriteLn('mvmini-server: saved for your own programs on this computer')
+      else
+      begin
+        WriteLn('mvmini-server: not saved for your programs (set MVMINI_TOKEN there): ' + Why);
+        Mine := '';
+      end;
+    end;
+{$ENDIF}
   end;
 
   ErrMsg := '';
@@ -382,6 +405,10 @@ begin
   end;
   ServeGroupCommit := True;                { synced writes of many sessions share their flushes }
   St := Serve(Folder, Host, Port, Token, SyncWrites, ErrMsg, AdminToken, BackupDir, AllowPeers, TlsCert, TlsKey);
+{$IFDEF WINDOWS}
+  { it did not serve (another server has the port, say): what was saved for that address stands }
+  if (St <> MV_OK) and (Mine <> '') then SaveToken(Mine, Before, Why);
+{$ENDIF}
   if St <> MV_OK then Fail(StatusText(St) + ': ' + ErrMsg);
   Halt(0);
 end.

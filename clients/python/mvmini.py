@@ -57,7 +57,7 @@ __all__ = [
     "PROTOCOL", "MIN_PROTOCOL", "CLIENT_VERSION",
 ]
 
-CLIENT_VERSION = "0.3.0"        # the MV Mini release this client follows
+CLIENT_VERSION = "0.3.0.1"        # the MV Mini release this client follows
 PROTOCOL = 2                    # the wire protocol it speaks
 MIN_PROTOCOL = 1                # the oldest server protocol it works with
 MAX_FRAME = 300 * 1024 * 1024   # the largest frame either side sends
@@ -898,12 +898,38 @@ def open_where(where, token="", ca_file=None, timeout=5.0, sync_writes=True):
     return connect(where, token, ca_file, timeout=timeout)
 
 
+def saved_token(where):
+    """On Windows, the token saved for the server at where in %APPDATA%\\MV Mini\\tokens (by a
+    server started on this computer, or by mvtoken.exe); "" when there is none, and on Linux."""
+    if os.name != "nt" or not os.environ.get("APPDATA"):
+        return ""
+
+    def key(w):
+        w = w.strip().lower()
+        tls, w = (w[:4], w[4:]) if w.startswith("tls:") else ("", w)
+        host, colon, port = w.rpartition(":")
+        if host in ("localhost", "[::1]", "::1"):
+            host = "127.0.0.1"
+        return tls + host + colon + port
+
+    try:
+        with open(os.path.join(os.environ["APPDATA"], "MV Mini", "tokens"), encoding="utf-8") as f:
+            for line in f:
+                at, _, token = line.strip().partition(" ")
+                if token and not at.startswith("#") and key(at) == key(where):
+                    return token.strip()
+    except (OSError, UnicodeError):
+        pass
+    return ""
+
+
 def connect_env(where=None, timeout=5.0):
     """open_where, the way the MV Mini tools do: where from the argument, else $MVMINI_WHERE, else
-    127.0.0.1:7171; the token from $MVMINI_TOKEN; TLS roots from $MVMINI_TLS_CA.  A folder is
+    127.0.0.1:7171; the token from $MVMINI_TOKEN (on Windows, else saved_token); TLS roots from
+    $MVMINI_TLS_CA.  A folder is
     opened in this process (open_folder), which needs libmvmini.so."""
     where = where or os.environ.get("MVMINI_WHERE") or "127.0.0.1:7171"
-    return open_where(where, os.environ.get("MVMINI_TOKEN", ""), os.environ.get("MVMINI_TLS_CA") or None,
+    return open_where(where, os.environ.get("MVMINI_TOKEN") or saved_token(where), os.environ.get("MVMINI_TLS_CA") or None,
                       timeout=timeout)
 
 

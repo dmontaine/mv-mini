@@ -41,7 +41,7 @@ interface
 uses SysUtils, MvTls;
 
 const
-  MVMINI_VERSION = '0.3.0';      { the MV Mini release: the one place it is set }
+  MVMINI_VERSION = '0.3.0.1';      { the MV Mini release: the one place it is set }
   CLIENT_VERSION = MVMINI_VERSION;
   PROTOCOL = 2;                  { the wire protocol it speaks }
   MIN_PROTOCOL = 1;              { the oldest server protocol it works with }
@@ -202,8 +202,9 @@ type
                      TimeoutMs: LongInt = 5000): LongInt;
     function ConnectTo(const Where: string; const Token: string = ''; const CaFile: string = '';
                        TimeoutMs: LongInt = 5000): LongInt;
-    { Where, else $MVMINI_WHERE, else 127.0.0.1:7171; the token from $MVMINI_TOKEN; extra TLS
-      roots from $MVMINI_TLS_CA -- as the MV Mini tools connect. }
+    { Where, else $MVMINI_WHERE, else 127.0.0.1:7171; the token from $MVMINI_TOKEN
+      (on Windows, else the one saved for it: MvSaved); extra TLS roots from $MVMINI_TLS_CA --
+      as the MV Mini tools connect. }
     function ConnectEnv(const Where: string = ''): LongInt;
     function UseTls(const CaFile: string = ''; const ServerName: string = ''): LongInt;
     function Reconnect: LongInt;
@@ -363,9 +364,9 @@ function UnpackList(const S: string; out Items: TStringArray): Boolean;
 implementation
 
 {$IFDEF UNIX}
-uses BaseUnix, Unix, UnixType, Sockets, NetDB;
+uses BaseUnix, Unix, UnixType, Sockets, NetDB, MvSaved;
 {$ELSE}
-uses Windows, WinSock2, Sockets, ctypes;
+uses Windows, WinSock2, Sockets, ctypes, MvSaved;
 {$ENDIF}
 
 { ------------------------------------------------------------------ small helpers }
@@ -2126,7 +2127,7 @@ begin
   W := Where;
   if W = '' then W := SysUtils.GetEnvironmentVariable('MVMINI_WHERE');
   if W = '' then W := '127.0.0.1:7171';
-  Result := ConnectTo(W, SysUtils.GetEnvironmentVariable('MVMINI_TOKEN'), SysUtils.GetEnvironmentVariable('MVMINI_TLS_CA'));
+  Result := ConnectTo(W, EnvToken(W), SysUtils.GetEnvironmentVariable('MVMINI_TLS_CA'));
 end;
 
 function TMvDatabase.Reconnect: LongInt;
@@ -3147,6 +3148,12 @@ initialization
     back as it was when it ends); a library leaves the host's console alone }
   if not IsLibrary then
   begin
+    { what it writes: the RTL gave these the console's code page as they opened, and would turn every other character
+      into ?, in a redirected file too }
+    SetTextCodePage(Output, CP_UTF8);
+    SetTextCodePage(StdOut, CP_UTF8);
+    SetTextCodePage(ErrOutput, CP_UTF8);
+    SetTextCodePage(StdErr, CP_UTF8);
     ConsoleCpWas := GetConsoleOutputCP;
     if ConsoleCpWas <> 0 then
     begin

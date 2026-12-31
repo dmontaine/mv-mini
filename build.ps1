@@ -7,6 +7,7 @@
 #   .\build.ps1            build everything
 #   .\build.ps1 test       build, then run the tests
 #   .\build.ps1 release    build, then make dist\win-mvmini-VERSION.zip from the last commit (see the end)
+#   .\build.ps1 installer  dist\win-mvmini-VERSION-setup.exe from that zip, with Inno Setup 7; builds nothing
 #
 # Needs fpc 3.2 for win64: found on PATH, in $env:FPC, or in a Lazarus install (C:\lazarus\fpc\...).
 # TLS needs OpenSSL 3 (libssl-3-x64.dll, libcrypto-3-x64.dll) beside the programs at run time, and
@@ -15,6 +16,30 @@
 param([string]$Action = '')
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
+
+# installer: the release's own zip, so the two hold the same files (windows\mvmini.iss)
+if ($Action -eq 'installer') {
+    $ver = (Select-String -Path "$here\mvmini\mvmini.pas" -Pattern "^\s*MVMINI_VERSION\s*=\s*'([^']+)'" |
+            Select-Object -First 1).Matches[0].Groups[1].Value
+    $zip = Join-Path $here "dist\win-mvmini-$ver.zip"
+    if (-not (Test-Path $zip)) { throw "build.ps1: no $zip (run .\build.ps1 release first)" }
+    $iscc = @($env:ISCC, "$env:ProgramFiles\Inno Setup 7\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe") |
+            Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $iscc) { throw 'build.ps1: no Inno Setup 7 (jrsoftware.org), or set $env:ISCC to ISCC.exe' }
+    $stage = Join-Path ([IO.Path]::GetTempPath()) "mvmini-installer-$PID"
+    if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+    try {
+        Expand-Archive $zip $stage
+        & $iscc /Q "/DVersion=$ver" "/DFiles=$stage\win-mvmini-$ver" "/O$here\dist" "$here\windows\mvmini.iss"
+        if ($LASTEXITCODE -ne 0) { throw 'build.ps1: Inno Setup failed' }
+    } finally {
+        if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+    }
+    $exe = Join-Path $here "dist\win-mvmini-$ver-setup.exe"
+    Write-Host "installer: $exe"
+    Write-Host "sha256:  $((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower())"
+    return
+}
 $out = Join-Path $here 'bin'
 $units = Join-Path $out 'units\x86_64-win64'
 New-Item -ItemType Directory -Force $units, (Join-Path $units 'lib') | Out-Null
@@ -66,6 +91,7 @@ function Build([string]$name, [string]$src, [string[]]$opts = @()) {
 
 Build 'mvmini-server.exe' "$here\server\mvmini_server.pas"
 Build 'custom-server.exe' "$here\server\custom_server.pas" @("-Fu$here\extensions")
+Build 'mvtoken.exe' "$here\windows\mvtoken.pas"
 Build 'libmvmini.dll' "$here\libmvmini\libmvmini.pas" @("-FU$units\lib")
 foreach ($f in @(Get-ChildItem "$here\programs\*.pas") + @(Get-ChildItem "$here\examples\*.pas")) {
     Build ($f.BaseName + ".exe") $f.FullName @("-Fu$here\extensions")
@@ -139,13 +165,13 @@ if ($Action -eq 'release') {
             Select-Object -First 1).Matches[0].Groups[1].Value
     if (-not $ver) { throw 'build.ps1: no MVMINI_VERSION in mvmini\mvmini.pas' }
     $name = "win-mvmini-$ver"
-    $dirs = @('mvmini', 'libmvmini', 'server', 'extensions', 'examples', 'programs', 'tests', 'lazarus', 'service', 'clients')
+    $dirs = @('mvmini', 'libmvmini', 'server', 'extensions', 'examples', 'programs', 'tests', 'lazarus', 'service', 'clients', 'windows')
     $files = @('README.md', 'CHANGES.md', 'LICENSE', 'LICENSE-docs', 'WINDOWS.md', 'build.ps1', 'build-dlls.ps1',
                'build.sh', 'install.sh', 'uninstall.sh', 'make-release.sh',
                'book/book.src.html', 'book/assemble.py', 'book/make-book.sh', 'book/library-session.txt',
                'book/people.csv', 'book/mvbrowser.png', 'book/Using-MV-Mini.pdf')
     $programs = @('mvmini-server', 'custom-server', 'bench', 'contacts', 'counter', 'dates', 'dump', 'example-client',
-                  'hello', 'library', 'marks', 'mvbank', 'mvcsv', 'mvdict', 'embedded', 'selftest', 'test_mvmini',
+                  'hello', 'library', 'marks', 'mvbank', 'mvcsv', 'mvdict', 'mvtoken', 'embedded', 'selftest', 'test_mvmini',
                   'mvbrowser') | ForEach-Object { "$_.exe" }
     $dlls = @('libmvmini.dll', 'libcrypto-3-x64.dll', 'libssl-3-x64.dll', 'lua54.dll', 'LICENSE-OpenSSL.txt', 'LICENSE-Lua.txt')
     foreach ($f in $programs + $dlls) { if (-not (Test-Path "$out\$f")) { throw "build.ps1: no bin\$f (run .\build-dlls.ps1 for the DLLs)" } }

@@ -34,7 +34,7 @@ program mvbank;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, {$IFDEF UNIX}Unix, Linux, {$ENDIF}MvMini, MvEmbedded, MvArgs, Accounts;
+  Classes, SysUtils, {$IFDEF UNIX}Unix, Linux, {$ENDIF}MvMini, MvEmbedded, MvArgs, MvSaved, Accounts;
 
 const
   START_BALANCE = 100000;                 { $1,000.00 each }
@@ -379,7 +379,7 @@ begin
     WriteLn(Format('mvbank: built-in service on %s, port %d (writes not synced one by one)', [Folder, Port]));
   end
   else
-    Token := GetEnvironmentVariable('MVMINI_TOKEN');
+    Token := EnvToken(Where);
 
   Db := TMvDatabase.Create;
   if Connected(Where, Token, Db) <> MV_OK then Die('mvbank: ' + Db.LastError);
