@@ -58,6 +58,8 @@
       opened is deleted, so that it is never a witness against a later log.
     - An entry that needs no mark but would begin in a marked sector gets one that says
       everything before it was on the disk, and so does the end of the log at a clean close.
+    - Nothing is ever cut off on the strength of a read that failed: Open then answers MV_IO and
+      leaves the file as it is.
   What cannot be told apart from a power cut, and is cut off: damage to what was written since
   the last flush but one, when nothing was written since that flush and the file was not closed
   cleanly, or its .mvx is gone (the last write or group of the log has always been so); and after a run without flushes
@@ -156,7 +158,7 @@ type
     ForceSync: Boolean;                          { with a Group: flush in Append all the same }
     Pending: Boolean;                            { written with a flush deferred, not flushed yet }
     DurableEnd: Int64;                           { the log is on the disk up to here }
-    CutNote: string;                             { what the last Open cut off by its FLUSH MARKS, or '' }
+    CutNote: string;                             { what the last Open cut off the end of the log, or '' }
     Gen: Int64;                                  { a number of this open, unique in the process }
     { THE SAVED KEY MAP }
     UseSnapshot: Boolean;                        { load and save <name>.mvx (set before Open) }
@@ -175,7 +177,7 @@ type
     function KeyList: TStringArray;
     function Count: LongInt;
     function Compact: LongInt;
-    function Stamp(const Key: string): string;
+    function Stamp(const Key: string; out S: string): LongInt;
     function SyncNow: LongInt;
     function SizeOnDisk: Int64;
     function LiveSize: Int64;
@@ -184,7 +186,9 @@ type
     { DEFERRED FLUSHES, holding the engine: a duplicate of the file's handle to flush, and the
       end of the log it covers; False when nothing is pending (or no handle could be made) }
     function FlushJob(out DupFd: cint; out UpTo: Int64): Boolean;
-    procedure FlushDone(UpTo: Int64);            { the log is on the disk up to UpTo }
+    { the log is on the disk up to UpTo.  Not when it was cut back below UpTo meanwhile (CutBelow) }
+    procedure FlushDone(UpTo: Int64);
+    function CutBelow(UpTo: Int64): Boolean;
     procedure FlushFailed(const Why: string);    { as a failed flush in Append }
     { THE SAVED KEY MAP.  SaveSnapshot writes the .mvx with Extra as the engine's part (False:
       not written, which is no error).  Touched: after an open from the .mvx, each key the log
@@ -223,6 +227,13 @@ type
     MarkUpTo: Int64;                             { what it says }
     RunOpen: Boolean;                            { and nothing written since says more was flushed }
     CompactAt: QWord;                            { a compaction failed: the next no sooner than this tick }
+    ReadBad: Boolean;                            { a read of the log failed since this was last cleared }
+    PendFrom: Int64;                             { while Pending: where the first write not flushed yet begins }
+    CutTo: Int64;                                { a flush failed and the log was cut back to here, or -1 }
+    function CannotJudge: LongInt;
+    function SyncFrom(From: Int64): LongInt;
+    function FlushLost(const Why: string; From: Int64): LongInt;
+    procedure Defer(From: Int64);
     function Marks: string;
     procedure MarkEnd;
     function NeverFlushed(At, Size: Int64): Boolean;
@@ -243,7 +254,6 @@ type
     function Failed_(const Why: string): LongInt;
     function Reserve(Need: Int64): LongInt;
     function SetSize(N: Int64): Boolean;
-    function FlushOrDefer: LongInt;
   end;
 
 type
@@ -270,9 +280,13 @@ type
     Zeros: Boolean;                              { past the log: reserved space }
   end;
 
-{ Whether what TLogCheck found bad at At is a write cut short, which opening the file cuts off,
-  and not damage.  FD: the file, open for reading; Path: its name (for its .mvx). }
-function IsTornAt(FD: cint; const Path: string; At, Size: Int64): Boolean;
+type
+  { a write cut short, which opening the file cuts off; damage; or not known: a read failed }
+  TBadKind = (bkTorn, bkDamage, bkUnread);
+
+{ What it is that TLogCheck found bad at At.  FD: the file, open for reading; Path: its name (for
+  its .mvx); Msg: with bkUnread, why. }
+function KindOfBad(FD: cint; const Path: string; At, Size: Int64; var Msg: string): TBadKind;
 
 { Continues a CRC-32 over N bytes at P.  Start with Crc = 0.  (The reflected polynomial
   $EDB88320, as zlib's.) }
@@ -280,9 +294,14 @@ function Crc32(Crc: LongWord; P: PByte; N: Int64): LongWord;
 
 var
   { for the tests: flushes asked for (SyncFd, SyncDataFd, SyncDir), and which one from now is made to
-    fail as a disk's would (1: the next; 0: none) }
+    fail as a disk's would (1: the next; 0: none; -1: every one) }
   FlushCount: Int64 = 0;
   FailFlush: LongInt = 0;
+  { the same for reads (PReadFd), for asking what a path or an open file is (KindOfPath, SizeOfFd),
+    and for making a file shorter (CutFd) }
+  FailRead: LongInt = 0;
+  FailStat: LongInt = 0;
+  FailCut: LongInt = 0;
 
 { 4 bytes, little-endian (MkL), and back (CvL, from byte At, 1-based) }
 function MkL(N: LongInt): string;
@@ -301,6 +320,19 @@ function RenamePath(const A, B: string): Boolean;
 function IsFilePath(const P: string): Boolean;
 function IsDirPath(const P: string): Boolean;
 function PathExists(const P: string): Boolean;
+
+type
+  TPathKind = (pkNone, pkFile, pkOther, pkUnknown);
+
+{ What P is, for a caller that would do harm by taking an error for "not there": pkUnknown, with
+  Msg, when the system would not say. }
+function KindOfPath(const P: string; var Msg: string): TPathKind;
+{ The reads, sizes and cuts whose failure must not be taken for something else: each says in Msg
+  why it failed.  PReadFd is tried again when a signal interrupts it; it answers the bytes read,
+  0 at the end of the file, -1 when it failed. }
+function PReadFd(FD: cint; P: Pointer; N, Ofs: Int64; var Msg: string): Int64;
+function SizeOfFd(FD: cint; out Size: Int64; var Msg: string): Boolean;
+function CutFd(FD: cint; N: Int64; var Msg: string): Boolean;
 function CreateDirAll(const P: string; Mode: TMode; var Msg: string): Boolean;
 function RemoveFilePath(const P: string; var Msg: string): Boolean;
 function RemoveDirAll(const P: string): Boolean;
@@ -454,6 +486,7 @@ begin
     ESysEMLINK: Result := 'too many links';
     ESysEPIPE: Result := 'broken pipe';
     ESysEINVAL: Result := 'invalid argument';
+    ESysEIO: Result := 'input/output error';
   else
     Result := 'unknown error';
   end;
@@ -481,6 +514,66 @@ var
 begin
   FillChar(St, SizeOf(St), 0);
   Result := FpLstat(P, St) = 0;
+end;
+
+{ Counts Which down; True (and Msg) when a test asked for this one to fail. }
+function MadeToFail(var Which: LongInt; var Msg: string): Boolean;
+begin
+  Result := (Which < 0) or ((Which > 0) and (InterLockedDecrement(Which) = 0));
+  if Result then Msg := FsErrText(ESysEIO);
+end;
+
+function KindOfPath(const P: string; var Msg: string): TPathKind;
+var
+  St: Stat;
+  E: LongInt;
+begin
+  if MadeToFail(FailStat, Msg) then Exit(pkUnknown);
+  FillChar(St, SizeOf(St), 0);
+  if FpStat(P, St) = 0 then
+  begin
+    if FPS_ISREG(St.st_mode) then Result := pkFile else Result := pkOther;
+    Exit;
+  end;
+  E := fpgeterrno;
+  if (E = ESysENOENT) or (E = ESysENOTDIR) then Exit(pkNone);
+  Msg := FsErrText(E);
+  Result := pkUnknown;
+end;
+
+function PReadFd(FD: cint; P: Pointer; N, Ofs: Int64; var Msg: string): Int64;
+begin
+  if MadeToFail(FailRead, Msg) then Exit(-1);
+  repeat
+    Result := FpPRead(FD, PChar(P), N, Ofs);
+  until (Result >= 0) or (fpgeterrno <> ESysEINTR);
+  if Result < 0 then Msg := FsErrText(fpgeterrno);
+end;
+
+function SizeOfFd(FD: cint; out Size: Int64; var Msg: string): Boolean;
+var
+  St: Stat;
+begin
+  Size := 0;
+  if MadeToFail(FailStat, Msg) then Exit(False);
+  FillChar(St, SizeOf(St), 0);
+  if FpFStat(FD, St) <> 0 then
+  begin
+    Msg := FsErrText(fpgeterrno);
+    Exit(False);
+  end;
+  Size := St.st_size;
+  Result := True;
+end;
+
+function CutFd(FD: cint; N: Int64; var Msg: string): Boolean;
+begin
+  if MadeToFail(FailCut, Msg) then Exit(False);
+  repeat
+    if FpFtruncate(FD, N) = 0 then Exit(True);
+  until fpgeterrno <> ESysEINTR;
+  Msg := FsErrText(fpgeterrno);
+  Result := False;
 end;
 
 function CreateDirAll(const P: string; Mode: TMode; var Msg: string): Boolean;
@@ -545,8 +638,7 @@ end;
 function FlushFails(var Msg: string): Boolean;
 begin
   InterLockedIncrement64(FlushCount);
-  Result := (FailFlush > 0) and (InterLockedDecrement(FailFlush) = 0);
-  if Result then Msg := FsErrText(ESysEIO);
+  Result := MadeToFail(FailFlush, Msg);
 end;
 
 function SyncDir(const Dir: string; var Msg: string): LongInt;
@@ -764,21 +856,25 @@ begin
   Got := 0;
   while Got < N do
   begin
-    R := FpPRead(FD, PChar(P) + Got, N - Got, Pos_ + Got);
-    if R < 0 then
+    R := PReadFd(FD, P + Got, N - Got, Pos_ + Got, LastMsg);
+    if R = 0 then LastMsg := 'unexpected end of ' + Path_;
+    if R <= 0 then
     begin
-      if fpgeterrno = ESysEINTR then Continue;
-      LastMsg := FsErrText(fpgeterrno);
-      Exit(False);
-    end;
-    if R = 0 then
-    begin
-      LastMsg := 'unexpected end of ' + Path_;
+      ReadBad := True;
       Exit(False);
     end;
     Inc(Got, R);
   end;
   Result := True;
+end;
+
+{ Open's answer when a read failed while it looked at what is not whole at the end of the log: to
+  cut there could throw away good entries (see FLUSH MARKS). }
+function TMvStore.CannotJudge: LongInt;
+begin
+  LastMsg := Path_ + ' is not whole at its end, and could not be read to see why (' + LastMsg +
+             '); it was left as it is';
+  Result := MV_IO;
 end;
 
 function TMvStore.ReadFull(Pos_: Int64; var Buf: string; N: LongInt): Boolean;
@@ -790,15 +886,13 @@ end;
 
 function TMvStore.SetSize(N: Int64): Boolean;
 begin
-  if FpFtruncate(FD, N) = 0 then Exit(True);
-  LastMsg := FsErrText(fpgeterrno);
-  Result := False;
+  Result := CutFd(FD, N, LastMsg);
 end;
 
 function TMvStore.Open(const Path: string; MayCreate: Boolean): LongInt;
 var
   Existed: Boolean;
-  M: string;
+  M, Note_: string;
   St: LongInt;
   Cut: Int64;
 begin
@@ -808,7 +902,19 @@ begin
   NoReserve := False;
   Grouping := False;
   CutNote := '';
-  Existed := IsFilePath(Path);
+  CutTo := -1;
+  PendFrom := 0;
+  M := '';
+  case KindOfPath(Path, M) of
+    pkUnknown:
+      begin
+        LastMsg := Path + ': ' + M;
+        Exit(MV_IO);
+      end;
+    pkFile: Existed := True;
+  else
+    Existed := False;
+  end;
   if (not Existed) and (not MayCreate) then
   begin
     LastMsg := Path + ' is missing: restore it from a backup (it was not made empty again)';
@@ -878,7 +984,9 @@ begin
     open, taking writes, it is as good as it was }
   if CompactDue then
   begin
+    Note_ := CutNote;
     St := Compact;
+    if CutNote = '' then CutNote := Note_;       { (it opened the file again) }
     if (St <> MV_OK) and ((FD < 0) or Failed) then
     begin
       Close;
@@ -934,7 +1042,7 @@ end;
 function TMvStore.Scan(From: Int64): LongInt;
 var
   Size, Pos_, KLen, VLen, GroupAt, CutAt, Later: Int64;
-  St: Stat;
+  Zeros, Flushed: Boolean;
   H, B: PByte;
   Op: LongInt;
   Crc: LongWord;
@@ -977,13 +1085,7 @@ begin
     Offs.Clear;
     LiveBytes := 0;
   end;
-  FillChar(St, SizeOf(St), 0);
-  if FpFStat(FD, St) <> 0 then
-  begin
-    LastMsg := FsErrText(fpgeterrno);
-    Exit(MV_IO);
-  end;
-  Size := St.st_size;
+  if not SizeOfFd(FD, Size, LastMsg) then Exit(MV_IO);
   Pos_ := From;
   Unsynced := Size > 0;
   MarkSector := -1;
@@ -1038,15 +1140,20 @@ begin
   { where the log really ends: before an unfinished group, whose writes never happened }
   if GroupAt >= 0 then CutAt := GroupAt else CutAt := Pos_;
   AllocEnd := Size;
-  if (CutAt = Pos_) and (Pos_ < Size) and ZerosFrom(Pos_, Size) then
+  ReadBad := False;                              { from here on a failed read stops the open: nothing is cut }
+  Zeros := (Pos_ >= Size) or ZerosFrom(Pos_, Size);
+  if ReadBad then Exit(CannotJudge);
+  if (CutAt = Pos_) and (Pos_ < Size) and Zeros then
   begin
     { reserved space (see RESERVED SPACE): nothing was written there }
     EndPos := Pos_;
     Exit(MV_OK);
   end;
-  if (CutAt < Pos_) and ((Pos_ >= Size) or ZerosFrom(Pos_, Size)) then
+  if (CutAt < Pos_) and Zeros then
   begin
     { an unfinished group, and nothing after it: a torn write, cut off }
+    CutNote := Path_ + ': a transaction that was not finished when the program stopped was taken away (from byte ' +
+               IntToStr(CutAt) + ' of ' + IntToStr(Size) + ')';
     if not SetSize(CutAt) then Exit(MV_IO);
     M := '';
     Unsynced := not SyncFd(FD, M);
@@ -1061,7 +1168,9 @@ begin
       ever flushed (FLUSH MARKS): cutting there would throw away every later write without a
       word, so refuse and leave the file as it is }
     Later := GoodEntryAfter(Pos_ + 1, Size);
-    if ((Later >= 0) and not NeverFlushed(Pos_, Size)) or SaidFlushed(Pos_) then
+    Flushed := ((Later >= 0) and not NeverFlushed(Pos_, Size)) or SaidFlushed(Pos_);
+    if ReadBad then Exit(CannotJudge);
+    if Flushed then
     begin
       if Later >= 0 then
         LastMsg := ' and has good entries after it (from byte ' + IntToStr(Later) + ')'
@@ -1072,7 +1181,10 @@ begin
     end;
     if Later >= 0 then
       CutNote := Path_ + ': the end of the log, from byte ' + IntToStr(CutAt) + ' of ' + IntToStr(Size) +
-                 ', was written but never flushed and is not whole (a power cut); it was cut off';
+                 ', was written but never flushed and is not whole (a power cut); it was cut off'
+    else
+      CutNote := Path_ + ': a write cut short at the end of the log, from byte ' + IntToStr(CutAt) + ' of ' +
+                 IntToStr(Size) + ', was cut off';
     { a torn or damaged tail (and any unfinished group before it): cut it off so the next
       append starts clean }
     if not SetSize(CutAt) then Exit(MV_IO);
@@ -1135,15 +1247,13 @@ begin
   St := Append(OP_DEL, GROUP_END, '');
   Grouping := False;
   if St <> MV_OK then Exit(St);
-  St := FlushOrDefer;
-  if St <> MV_OK then
+  { its flush: made now, or (DEFERRED FLUSHES) left to the one who acknowledges it }
+  if (Group <> nil) and not ForceSync then
+    Defer(GroupFrom)
+  else
   begin
-    if FD >= 0 then
-    begin
-      FpFtruncate(FD, GroupFrom);
-      AllocEnd := GroupFrom;
-    end;
-    Exit(St);
+    St := SyncFrom(GroupFrom);
+    if St <> MV_OK then Exit(St);
   end;
   if CompactDue then
   begin
@@ -1205,6 +1315,8 @@ begin
 end;
 
 { The length of a whole, valid entry at Pos_ (its header, its sizes and its CRC), else 0.
+  This one, NeverFlushed, GoodEntryAfter and ZerosFrom set ReadBad when a read fails: what they
+  answer then means nothing, and who asks them looks at it before acting on it.
   Mark: what it says when it is a flush mark, else -1. }
 function TMvStore.EntryAt(Pos_, Size: Int64; out Mark: Int64): Int64;
 var
@@ -1706,10 +1818,11 @@ begin
   if (FD < 0) or Failed or Grouping or not RunOpen then Exit;
   if SyncNow <> MV_OK then Exit;
   E := MarkEntry(EndPos);
+  M := '';
   if FpPWrite(FD, PChar(E), MARK_LEN, EndPos) <> MARK_LEN then
   begin
-    FpFtruncate(FD, EndPos);
-    AllocEnd := EndPos;
+    { (a part of a mark that cannot be taken away is a write cut short for the next open) }
+    if CutFd(FD, EndPos, M) then AllocEnd := EndPos;
     Exit;
   end;
   MarkSector := EndPos div SECTOR;
@@ -1795,9 +1908,13 @@ begin
   end;
   if Done <> Total then
   begin
-    LastMsg := 'short write to ' + Path_;
-    FpFtruncate(FD, EndPos);                     { leave no partial entry behind }
+    { leave no partial entry behind.  When it cannot be taken away the store stops: a shorter
+      entry written over it would be followed by what is left of it }
+    Why := '';
+    if not CutFd(FD, EndPos, Why) then
+      Exit(Failed_('short write to ' + Path_ + ', which could not be taken back: ' + Why));
     AllocEnd := EndPos;
+    LastMsg := 'short write to ' + Path_;
     Exit(MV_IO);
   end;
   if SyncWrites and not Grouping then
@@ -1805,19 +1922,12 @@ begin
     if (Group <> nil) and not ForceSync then
     begin
       { DEFERRED FLUSHES: flushed before the write is acknowledged, not here }
-      Pending := True;
-      Group.Note(Self);
+      Defer(EndPos);
     end
     else
     begin
       Why := '';
-      if not SyncDataFd(FD, Why) then
-      begin
-        { the write was refused, so it must not come back after a restart: cut it off }
-        FpFtruncate(FD, EndPos);
-        AllocEnd := EndPos;
-        Exit(Failed_(Why));
-      end;
+      if not SyncDataFd(FD, Why) then Exit(FlushLost(Why, EndPos));
       Pending := False;                          { earlier deferred writes went with it }
       DurableEnd := EndPos + Total;
     end;
@@ -1999,49 +2109,89 @@ end;
   an old stamp never matches different contents (only by a hash collision, 1 in 2^64).  A record
   changed and then changed back to what was read has its old stamp again: WriteIf accepts it,
   rightly, because the contents the writer based its change on are the current ones. }
-function TMvStore.Stamp(const Key: string): string;
+{ (A record that cannot be read has no stamp: the status says so.) }
+function TMvStore.Stamp(const Key: string; out S: string): LongInt;
 var
   V: string;
   H: QWord;
   I: LongInt;
   P: PByte;
 begin
+  S := '0';
   V := '';
-  if Get(Key, V) <> MV_OK then Exit('0');
+  Result := Get(Key, V);
+  if Result = MV_NOT_FOUND then Exit(MV_OK);
+  if Result <> MV_OK then
+  begin
+    S := '';
+    Exit;
+  end;
   H := QWord($cbf29ce484222325);
   P := PByte(V);
   for I := 0 to Length(V) - 1 do
     H := (H xor P[I]) * QWord($100000001b3);
-  Result := LowerCase(IntToHex(Int64(H), 16)) + '.' + IntToStr(Length(V));
+  S := LowerCase(IntToHex(Int64(H), 16)) + '.' + IntToStr(Length(V));
 end;
 
 { Flushes what was written without SyncWrites (a transaction's writes, for one). }
 function TMvStore.SyncNow: LongInt;
+begin
+  Result := SyncFrom(EndPos);
+end;
+
+{ SyncNow, for writes from From on that are refused when it fails (EndPos: none of its own). }
+function TMvStore.SyncFrom(From: Int64): LongInt;
 var
   M: string;
 begin
   if FD < 0 then Exit(MV_NOT_OPEN);
   if Failed then Exit(MV_IO);
   M := '';
-  if not SyncDataFd(FD, M) then Exit(Failed_(M));
+  if not SyncDataFd(FD, M) then Exit(FlushLost(M, From));
   Pending := False;
   Unsynced := False;
   DurableEnd := EndPos;
   Result := MV_OK;
 end;
 
-{ EndGroup's flush: made now, or (DEFERRED FLUSHES) left to the one who acknowledges it }
-function TMvStore.FlushOrDefer: LongInt;
+{ DEFERRED FLUSHES: the write at From is flushed before it is acknowledged, not here. }
+procedure TMvStore.Defer(From: Int64);
 begin
-  if (Group <> nil) and not ForceSync then
+  if not Pending then PendFrom := From;
+  Pending := True;
+  Group.Note(Self);
+end;
+
+{ A flush failed.  The writes that waited for it, from From on, are refused, and every deferred
+  one not flushed yet with them (whoever waits for those is told MV_IO too), so none of them may
+  come back after a restart: they are cut off.  Writes that were acknowledged without a flush
+  (--no-sync) and lie before them stay. }
+function TMvStore.FlushLost(const Why: string; From: Int64): LongInt;
+var
+  At: Int64;
+  M, Tail: string;
+begin
+  At := From;
+  if Pending then
   begin
-    if FD < 0 then Exit(MV_NOT_OPEN);
-    if Failed then Exit(MV_IO);
-    Pending := True;
-    Group.Note(Self);
-    Exit(MV_OK);
+    if PendFrom < At then At := PendFrom;
+    if At < DurableEnd then At := DurableEnd;
   end;
-  Result := SyncNow;
+  M := '';
+  Tail := '';
+  if (FD >= 0) and ((CutTo < 0) or (At < CutTo)) then
+  begin
+    if CutFd(FD, At, M) then
+    begin
+      CutTo := At;
+      AllocEnd := At;
+      { (best effort: a power cut before the disk has the new length could bring it back) }
+      SyncDataFd(FD, M);
+    end
+    else
+      Tail := '; what was refused could not be taken out of the file (' + M + ') and may be there when it is opened again';
+  end;
+  Result := Failed_(Why + Tail);
 end;
 
 function TMvStore.FlushJob(out DupFd: cint; out UpTo: Int64): Boolean;
@@ -2055,21 +2205,23 @@ begin
   Result := DupFd >= 0;
 end;
 
+{ While the flush of a FlushJob ran, another one of this file failed in place and the log was cut
+  back (FlushLost): what was flushed is not in the file any more. }
+function TMvStore.CutBelow(UpTo: Int64): Boolean;
+begin
+  Result := (CutTo >= 0) and (CutTo < UpTo);
+end;
+
 procedure TMvStore.FlushDone(UpTo: Int64);
 begin
+  if CutBelow(UpTo) then Exit;
   if UpTo > DurableEnd then DurableEnd := UpTo;
   if DurableEnd >= EndPos then Pending := False;
 end;
 
 procedure TMvStore.FlushFailed(const Why: string);
 begin
-  { as Append's failed flush: what was not flushed must not come back after a restart }
-  if FD >= 0 then
-  begin
-    FpFtruncate(FD, DurableEnd);
-    AllocEnd := DurableEnd;
-  end;
-  Failed_(Why);
+  FlushLost(Why, EndPos);
 end;
 
 { ------------------------------------------------------------------ TLogCheck }
@@ -2176,7 +2328,7 @@ begin
   if GroupAt >= 0 then Result := GroupAt else Result := LogEnd;
 end;
 
-function IsTornAt(FD: cint; const Path: string; At, Size: Int64): Boolean;
+function KindOfBad(FD: cint; const Path: string; At, Size: Int64; var Msg: string): TBadKind;
 var
   S: TMvStore;
 begin
@@ -2184,7 +2336,15 @@ begin
   try
     S.FD := FD;
     S.Path_ := Path;
-    Result := ((S.GoodEntryAfter(At + 1, Size) < 0) or S.NeverFlushed(At, Size)) and not S.SaidFlushed(At);
+    if ((S.GoodEntryAfter(At + 1, Size) < 0) or S.NeverFlushed(At, Size)) and not S.SaidFlushed(At) then
+      Result := bkTorn
+    else
+      Result := bkDamage;
+    if S.ReadBad then
+    begin
+      Result := bkUnread;
+      Msg := S.LastMsg;
+    end;
   finally
     S.FD := -1;                                  { the caller's }
     S.Free;

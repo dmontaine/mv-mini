@@ -409,6 +409,8 @@ type
     function Fail(St: LongInt; const Msg: string): LongInt;
     function FailStop(const Why: string): LongInt;
     function SyncFolder: LongInt;
+    function NoCatalog(const Dir, What: string): LongInt;
+    procedure ForgetIndex(Fsp: TFileState; At: LongInt);
     function FileOf(const Nm: string; out Fsp: TFileState): LongInt;
     function CatGet(const Nm: string; var Rec: string): LongInt;
     function CatPut(const Nm, Rec: string): LongInt;
@@ -445,6 +447,24 @@ type
   public
     property GroupCommit: Boolean read FGroupCommit write SetGroupCommit;
   end;
+
+type
+  { an entry of a journal: 1-based positions in its bytes, and lengths }
+  TJournalEntry = record
+    Op: LongInt;
+    FAt, FLen, IAt, ILen, RAt, RLen: Int64;
+  end;
+  TJournalEntries = array of TJournalEntry;
+  { none; whole (its commit may be stored in part); cut short or damaged (one cut short was never
+    used: nothing of its commit is stored); or a read failed, so it is not known }
+  TJournalKind = (jkNone, jkWhole, jkBad, jkUnread);
+
+{ Reads Folder's journal and changes nothing.  Msg: with jkUnread, why. }
+function ReadJournal(const Folder: string; out Whole: string; out Es: TJournalEntries; var Msg: string): TJournalKind;
+
+{ The data files (NAME.mvf) and journal of a folder whose catalog is missing or empty, commas
+  between; '' : none.  False, with Msg, when the folder cannot be read. }
+function DataWithoutCatalog(const Folder: string; out Found: string; var Msg: string): Boolean;
 
 { BackupCopy (BACKUP, in the implementation): copies a plan's bytes, not holding the engine }
 function BackupCopy(Plan: TBackupPlan; var Msg: string): LongInt;
@@ -1605,10 +1625,50 @@ begin
   Result := MV_OK;
 end;
 
+function DataWithoutCatalog(const Folder: string; out Found: string; var Msg: string): Boolean;
+var
+  D: pDir;
+  E: pDirent;
+  Nm: string;
+begin
+  Found := '';
+  D := FpOpendir(Folder);
+  if D = nil then
+  begin
+    Msg := FsErrText(fpgeterrno);
+    Exit(False);
+  end;
+  FpFcntl(D^.dd_fd, F_SETFD, FD_CLOEXEC);
+  repeat
+    E := FpReaddir(D^);
+    if E = nil then Break;
+    Nm := StrPas(PChar(@E^.d_name[0]));
+    if (Nm <> JOURNAL_NAME) and
+       not ((LowerCase(Copy(Nm, Length(Nm) - 3, 4)) = '.mvf') and IsValidName(Copy(Nm, 1, Length(Nm) - 4))) then Continue;
+    if Found <> '' then Found := Found + ', ';
+    Found := Found + Nm;
+  until False;
+  FpClosedir(D^);
+  Result := True;
+end;
+
+{ MV_OK when Dir, whose catalog is missing or holds nothing, has no data files either. }
+function TEngine.NoCatalog(const Dir, What: string): LongInt;
+var
+  Found, M: string;
+begin
+  M := '';
+  if not DataWithoutCatalog(Dir, Found, M) then Exit(Fail(MV_IO, Dir + ': ' + M));
+  if Found = '' then Exit(MV_OK);
+  Result := Fail(MV_CORRUPT, Dir + '/_catalog.mvf ' + What + ', but the folder holds ' + Found +
+                 ': restore the catalog from a backup (nothing was changed)');
+end;
+
 function TEngine.Open(const Dir: string): LongInt;
 var
   M, Opts, Fmt: string;
   St: LongInt;
+  Kind: TPathKind;
 begin
   if FIsOpen then Exit(Fail(MV_ALREADY_OPEN, 'already open: ' + FDir));
   M := '';
@@ -1630,10 +1690,28 @@ begin
     Exit(Fail(MV_IN_USE, 'the database ' + Dir + ' is open in another program (or the service)'));
   end;
   FCatalog.SyncWrites := SyncWrites;
-  St := FCatalog.Open(Dir + '/_catalog.mvf');
+  { A MISSING CATALOG.  Data files without one are no new folder: part of it was not copied or
+    restored.  Opened as an empty database it would lose them one by one, as files were made
+    again with their names }
+  Kind := KindOfPath(Dir + '/_catalog.mvf', M);
+  St := MV_OK;
+  if Kind = pkUnknown then
+    St := Fail(MV_IO, Dir + '/_catalog.mvf: ' + M)
+  else if Kind = pkNone then
+    St := NoCatalog(Dir, 'is missing');
+  if St = MV_OK then
+  begin
+    St := FCatalog.Open(Dir + '/_catalog.mvf');
+    if St <> MV_OK then
+      LastMsg := FCatalog.LastMsg
+    else if (Kind <> pkNone) and (FCatalog.Count = 0) then
+    begin
+      St := NoCatalog(Dir, 'is empty');
+      if St <> MV_OK then FCatalog.Close;
+    end;
+  end;
   if St <> MV_OK then
   begin
-    LastMsg := FCatalog.LastMsg;
     FpFlock(FLockFd, LOCK_UN);
     FpClose(FLockFd);
     FLockFd := -1;
@@ -1644,12 +1722,18 @@ begin
   Started := NowTimer;
   Commands := 0;
   Opts := '';
-  CatGet(OPTIONS_KEY, Opts);
+  Fmt := '';
+  St := CatGet(OPTIONS_KEY, Opts);
+  if St = MV_OK then St := CatGet(FORMAT_KEY, Fmt);
+  if St <> MV_OK then
+  begin
+    M := LastMsg;
+    Close;
+    Exit(Fail(St, M));
+  end;
   AuditFile := Part(Opts, FM, OPT_AUDIT);
   FAuditNext := 0;
   { the folder's format: a newer one is refused before anything in it is read or written }
-  Fmt := '';
-  if CatGet(FORMAT_KEY, Fmt) <> MV_OK then Fmt := '';
   if ValInt_(Fmt) > DATA_FORMAT then
   begin
     Close;
@@ -1669,6 +1753,8 @@ begin
   begin
     { a new folder, or one from 0.2.0 (format 1, unmarked): mark it }
     St := CatPut(FORMAT_KEY, IStr(DATA_FORMAT));
+    { flushed with --no-sync too: an empty catalog beside data files is refused (NoCatalog) }
+    if (St = MV_OK) and (FCatalog.SyncNow <> MV_OK) then St := Fail(MV_IO, 'the catalog: ' + FCatalog.LastMsg);
     if St <> MV_OK then
     begin
       M := LastMsg;
@@ -1714,7 +1800,7 @@ begin
   else if not FFlushFailed then
   begin
     FFlushFailed := True;
-    FFlushFailMsg := 'a flush failed as the database was closed';
+    FFlushFailMsg := 'a flush failed as the database was closed; what was written last may or may not be stored';
   end;
   pthread_cond_broadcast(@FFlushCv);
   pthread_mutex_unlock(@FFlushMx);
@@ -1802,6 +1888,7 @@ type
     Fd: cint;
     UpTo: Int64;
     Ok: Boolean;
+    Here: Boolean;
     Why: string;
   end;
 var
@@ -1884,14 +1971,30 @@ begin
     EnterCriticalSection(Mutex);
     try
       for I := 0 to NJ - 1 do
-        if (Jobs[I].Fd >= 0) and FSync.Holds(Jobs[I].St) and (Jobs[I].St.Gen = Jobs[I].Gen) then
+      begin
+        { (a store closed or swapped since was flushed as it closed) }
+        Jobs[I].Here := (Jobs[I].Fd >= 0) and FSync.Holds(Jobs[I].St) and (Jobs[I].St.Gen = Jobs[I].Gen);
+        if Jobs[I].Here and Jobs[I].Ok and Jobs[I].St.CutBelow(Jobs[I].UpTo) then
         begin
-          { (a store closed or swapped since was flushed as it closed) }
-          if Jobs[I].Ok then
-            Jobs[I].St.FlushDone(Jobs[I].UpTo)
-          else
-            Jobs[I].St.FlushFailed(Jobs[I].Why);
+          Jobs[I].Ok := False;
+          Jobs[I].Why := Jobs[I].St.LastMsg;
+          AllOk := False;
+          if Length(FailWhy) = 0 then FailWhy := Jobs[I].St.Path_ + ': ' + Jobs[I].Why;
         end;
+      end;
+      for I := 0 to NJ - 1 do
+        if Jobs[I].Here then
+        begin
+          if not Jobs[I].Ok then
+            Jobs[I].St.FlushFailed(Jobs[I].Why)
+          else if AllOk or (FlushWithin > 0) then
+            Jobs[I].St.FlushDone(Jobs[I].UpTo);
+        end;
+      { one file's failure refuses everybody who waits, so what they wrote to the others goes too
+        (and is not there at the next open); with FlushWithin they have their answers, and it stays }
+      if (not AllOk) and (FlushWithin <= 0) then
+        for I := 0 to FSync.NStores - 1 do
+          if FSync.Stores[I].Pending then FSync.Stores[I].FlushFailed(FailWhy);
       if not AllOk then FailStop('flushing ' + FailWhy);
       pthread_mutex_lock(@FFlushMx);
       if AllOk then
@@ -1925,11 +2028,15 @@ begin
   Result := WaitDurable(Ticket, Msg);
 end;
 
+{ A catalog record, '' when there is none: that is MV_OK.  Any other answer must stop the caller,
+  who would otherwise store the record again without what could not be read. }
 function TEngine.CatGet(const Nm: string; var Rec: string): LongInt;
 begin
   Result := FCatalog.Get(Nm, Rec);
-  if Result <> MV_OK then Rec := '';
-  if Result = MV_IO then LastMsg := FCatalog.LastMsg;
+  if Result = MV_OK then Exit;
+  Rec := '';
+  if Result = MV_NOT_FOUND then Exit(MV_OK);
+  LastMsg := 'the catalog: ' + FCatalog.LastMsg;
 end;
 
 function TEngine.CatPut(const Nm, Rec: string): LongInt;
@@ -1967,8 +2074,11 @@ begin
   if not FIsOpen then Exit(Fail(MV_NOT_OPEN, 'database not open'));
   if FFiles.TryGetValue(Nm, Fsp) then Exit(MV_OK);
   Cat := '';
-  if (not IsValidName(Nm)) or (FCatalog.Get(Nm, Cat) <> MV_OK) then
+  if (not IsValidName(Nm)) or (not FCatalog.Has(Nm)) then
     Exit(Fail(MV_NO_FILE, 'no file ' + Nm));
+  { (an entry that cannot be read is not "no file": ReplayJournal skips a file that is gone) }
+  St := CatGet(Nm, Cat);
+  if St <> MV_OK then Exit(St);
   Fsp := TFileState.Create;
   Fsp.Nm := Nm;
   Fsp.SyncMode := ValInt_(Part(Cat, FM, CAT_SYNC));
@@ -2291,8 +2401,13 @@ begin
         end;
         for I := 0 to NI - 1 do IndexRecord(Fsp, I, Pair.Key, Rec, False);
       end;
-      if Fsp.Store.Get(Pair.Key, Rec) = MV_OK then
-        for I := 0 to NI - 1 do IndexRecord(Fsp, I, Pair.Key, Rec, True);
+      if not Fsp.Store.Has(Pair.Key) then Continue;        { deleted since }
+      if Fsp.Store.Get(Pair.Key, Rec) <> MV_OK then
+      begin
+        Ok := False;
+        Break;
+      end;
+      for I := 0 to NI - 1 do IndexRecord(Fsp, I, Pair.Key, Rec, True);
     end;
   if not Ok then
   begin
@@ -2319,6 +2434,45 @@ end;
 
 { ---------------------------------------------------------------- files }
 
+{ Makes room at Path for a new data file: an empty file there is removed, one that holds anything
+  is renamed to Path.kept (.kept2 ...), and Msg says so.  Any other status: Msg says why not. }
+function SetAside(const Path: string; var Msg: string): LongInt;
+var
+  Kind: TPathKind;
+  St: Stat;
+  To_: string;
+  N: LongInt;
+begin
+  Kind := KindOfPath(Path, Msg);
+  if Kind = pkUnknown then Exit(MV_IO);
+  if Kind <> pkFile then Exit(MV_OK);
+  FillChar(St, SizeOf(St), 0);
+  if FpStat(Path, St) <> 0 then
+  begin
+    Msg := FsErrText(fpgeterrno);
+    Exit(MV_IO);
+  end;
+  if St.st_size = 0 then
+  begin
+    if RemoveFilePath(Path, Msg) then Exit(MV_OK);
+    Exit(MV_IO);
+  end;
+  N := 1;
+  To_ := Path + '.kept';
+  while PathExists(To_) do
+  begin
+    Inc(N);
+    To_ := Path + '.kept' + IStr(N);
+  end;
+  if not RenamePath(Path, To_) then
+  begin
+    Msg := 'a data file of that name is there already, and could not be moved aside: ' + FsErrText(fpgeterrno);
+    Exit(MV_IO);
+  end;
+  Msg := Path + ' was not in the catalog: it is kept as ' + To_;
+  Result := MV_OK;
+end;
+
 function TEngine.CreateFile(const Nm: string): LongInt;
 var
   Path, M, Up: string;
@@ -2339,11 +2493,15 @@ begin
   for I := 0 to High(Keys) do
     if (Length(Keys[I]) = Length(Nm)) and (UpperA(Keys[I]) = Up) then
       Exit(Fail(MV_BAD_NAME, 'file ' + Keys[I] + ' exists: names that differ only in case are not allowed'));
-  { a data file left behind by a DeleteFile that failed half way is removed first; then the
-    new one is made (and its name flushed) before the catalog says it exists }
+  { a data file of that name the catalog does not know: left by a DeleteFile that failed half way,
+    or put there by someone (a catalog restored from an older backup, say).  One that holds
+    anything is not thrown away: it is kept under another name.  Then the new one is made (and its
+    name flushed) before the catalog says it exists }
   Path := FDir + '/' + Nm + '.mvf';
   M := '';
-  RemoveFilePath(Path, M);
+  St := SetAside(Path, M);
+  if St <> MV_OK then Exit(Fail(St, 'file ' + Nm + ': ' + M));
+  if (M <> '') and Assigned(OnNote) then OnNote(M);
   if PathExists(FDir + '/' + Nm + '.mvx') then RemoveFilePath(FDir + '/' + Nm + '.mvx', M);
   Ms := TMvStore.Create;
   try
@@ -2979,10 +3137,13 @@ end;
 function TEngine.ReadStamp(Sid: LongInt; const AFile, Id: string; var Rec, Stamp: string): LongInt;
 var
   Fsp: TFileState;
+  St: LongInt;
 begin
   Result := Read(Sid, AFile, Id, Rec);
   Stamp := '0';
-  if FileOf(AFile, Fsp) = MV_OK then Stamp := Fsp.Store.Stamp(Id);
+  if FileOf(AFile, Fsp) <> MV_OK then Exit;
+  St := Fsp.Store.Stamp(Id, Stamp);
+  if (St <> MV_OK) and ((Result = MV_OK) or (Result = MV_NOT_FOUND)) then Result := Fail(St, Fsp.Store.LastMsg);
 end;
 
 function TEngine.WriteIf(Sid: LongInt; const AFile, Id, Rec, Stamp: string): LongInt;
@@ -2990,11 +3151,14 @@ var
   Fsp: TFileState;
   St: LongInt;
   T: TTxn;
-  Key: string;
+  Key, Now_: string;
 begin
   St := FileOf(AFile, Fsp);
   if St <> MV_OK then Exit(St);
-  if Fsp.Store.Stamp(Id) <> Stamp then
+  { (a record that cannot be read is not "no record", stamp 0) }
+  St := Fsp.Store.Stamp(Id, Now_);
+  if St <> MV_OK then Exit(Fail(St, Fsp.Store.LastMsg));
+  if Now_ <> Stamp then
     Exit(Fail(MV_CHANGED, 'record ' + Id + ' in ' + AFile + ' was changed since it was read'));
   { in a transaction the record may still change before Commit: Commit checks the stamp again }
   T := TxnOf(Sid);
@@ -3124,11 +3288,13 @@ begin
   Cat := '';
   Last_ := '';
   Ck := NEXTID_KEY + AFile;
-  CatGet(Ck, Last_);
+  St := CatGet(Ck, Last_);
+  if St <> MV_OK then Exit(St);
   N := ValLng(Last_);
   if Length(Last_) = 0 then
   begin
-    CatGet(AFile, Cat);
+    St := CatGet(AFile, Cat);
+    if St <> MV_OK then Exit(St);
     N := ValLng(Part(Cat, FM, CAT_SEQ));
   end;
   repeat
@@ -3205,11 +3371,19 @@ begin
       St := CheckLock(Sid, AFile, Id);
       if St <> MV_OK then Break;
       if T.Stamps.TryGetValue(T.Keys[I], Want) then
-        if Fsp.Store.Stamp(Id) <> Want then
+      begin
+        St := Fsp.Store.Stamp(Id, Old);
+        if St <> MV_OK then
+        begin
+          St := Fail(St, Fsp.Store.LastMsg);
+          Break;
+        end;
+        if Old <> Want then
         begin
           St := Fail(MV_CHANGED, 'record ' + Id + ' in ' + AFile + ' was changed since it was read');
           Break;
         end;
+      end;
       Old := '';
       M := '';
       if not T.Pend.TryGetValue(T.Keys[I], V) then
@@ -3467,6 +3641,19 @@ var
     end;
   end;
 
+  { The commit is refused (M says why), so its journal must be gone for good: it may be whole, and
+    one that came back after a power cut would be stored over newer writes.  When that cannot be
+    made sure, the engine stops. }
+  function Withdraw: LongInt;
+  var
+    Why: string;
+  begin
+    Why := '';
+    if not RemoveFilePath(Path, Why) then Exit(FailStop('journal: ' + M + '; removing it: ' + Why));
+    if SyncFolder <> MV_OK then Exit(FailStop('journal: ' + M + '; removing it: ' + LastMsg));
+    Result := Fail(MV_IO, 'journal: ' + M);
+  end;
+
 begin
   AFile := '';
   Id := '';
@@ -3475,9 +3662,13 @@ begin
   for I := 0 to T.NKeys - 1 do
     if Has[I] then Inc(N);
   Path := FDir + '/' + JOURNAL_NAME;
-  if IsFilePath(Path) then
+  case KindOfPath(Path, M) of
+    pkNone: ;
+    pkUnknown: Exit(Fail(MV_IO, 'journal: ' + M));
+  else
     { a journal no commit finished: never overwrite it (FailStop keeps this from happening) }
     Exit(FailStop('a journal from an unfinished commit is still in ' + FDir));
+  end;
   { pass 0: the body's length and CRC }
   Pass := 0;
   Total := 0;
@@ -3504,40 +3695,32 @@ begin
   if Ok then Ok := SyncFd(JF, M);
   if not Ok then
   begin
-    LastMsg := 'journal: ' + M;
-    if JF >= 0 then FpClose(JF);
-    FpUnlink(Path);
-    Exit(MV_IO);
+    if JF >= 0 then
+    begin
+      FpClose(JF);
+      Exit(Withdraw);
+    end;
+    Exit(Fail(MV_IO, 'journal: ' + M));
   end;
   FpClose(JF);
   { the journal's name in the folder must be durable before any write it covers is made }
   if SyncFolder <> MV_OK then
   begin
     M := LastMsg;
-    FpUnlink(Path);
-    Exit(Fail(MV_IO, 'journal: ' + M));
+    Exit(Withdraw);
   end;
   Result := MV_OK;
 end;
 
-{ A journal whose CRC is good is replayed only when every entry it counts lies inside its body
-  (no length below 0 or past the end): checked for all of them before any is replayed.  One that
-  fails the check is a bad journal, as one with a bad CRC: removed, nothing replayed. }
-function TEngine.ReplayJournal: LongInt;
-type
-  TJEntry = record
-    Op: LongInt;
-    FAt, FLen, IAt, ILen, RAt, RLen: Int64;      { 1-based positions in Whole, and lengths }
-  end;
+{ A journal whose CRC is good is whole only when every entry it counts lies inside its body (no
+  length below 0 or past the end): checked for all of them before any is replayed. }
+function ReadJournal(const Folder: string; out Whole: string; out Es: TJournalEntries; var Msg: string): TJournalKind;
 var
-  Path, Whole, AFile, Id, Rec, M: string;
+  Path: string;
   JF: cint;
-  StB: Stat;
   Size, Got, R, P: Int64;
   Good: Boolean;
-  BLen, N, I, St, NE: LongInt;
-  Es: array of TJEntry;
-  Fsp: TFileState;
+  BLen, N, I, NE: LongInt;
 
   { the next field: a length (4 bytes) and that many bytes, inside Whole }
   function Field(out At, Len: Int64): Boolean;
@@ -3556,31 +3739,42 @@ var
   end;
 
 begin
-  Path := FDir + '/' + JOURNAL_NAME;
-  if not IsFilePath(Path) then Exit(MV_OK);
-  JF := FpOpen(Path, O_RDONLY or O_CLOEXEC);
-  if JF < 0 then Exit(Fail(MV_IO, 'journal: ' + FsErrText(fpgeterrno)));
-  Size := 0;
-  FillChar(StB, SizeOf(StB), 0);
-  if FpFStat(JF, StB) = 0 then Size := StB.st_size;
   Whole := '';
-  SetLength(Whole, Size);
-  Got := 0;
-  while Got < Size do
-  begin
-    R := FpPRead(JF, PChar(Whole) + Got, Size - Got, Got);
-    if R <= 0 then Break;
-    Got := Got + R;
+  Es := nil;
+  Path := Folder + '/' + JOURNAL_NAME;
+  case KindOfPath(Path, Msg) of
+    pkNone, pkOther: Exit(jkNone);
+    pkUnknown: Exit(jkUnread);
   end;
-  FpClose(JF);
-  Good := (Got = Size) and (Size >= 12) and (Copy(Whole, 1, 4) = 'MVJ1');
+  JF := FpOpen(Path, O_RDONLY or O_CLOEXEC);
+  if JF < 0 then
+  begin
+    Msg := FsErrText(fpgeterrno);
+    Exit(jkUnread);
+  end;
+  try
+    if not SizeOfFd(JF, Size, Msg) then Exit(jkUnread);
+    { (no commit writes one this large: see TXN_MAX_BYTES) }
+    if Size > High(LongInt) then Exit(jkBad);
+    SetLength(Whole, Size);
+    Got := 0;
+    while Got < Size do
+    begin
+      R := PReadFd(JF, PChar(Whole) + Got, Size - Got, Got, Msg);
+      if R = 0 then Msg := 'it ends before its length';
+      if R <= 0 then Exit(jkUnread);
+      Got := Got + R;
+    end;
+  finally
+    FpClose(JF);
+  end;
+  Good := (Size >= 12) and (Copy(Whole, 1, 4) = 'MVJ1');
   if Good then
   begin
     BLen := CvL(Whole, 5);
     Good := (Int64(BLen) = Size - 12) and (BLen >= 4);
     if Good then Good := Crc32(0, PByte(Whole) + 12, BLen) = LongWord(CvL(Whole, 9));
   end;
-  Es := nil;
   NE := 0;
   if Good then
   begin
@@ -3604,25 +3798,46 @@ begin
       Inc(I);
     end;
   end;
-  if Good then
+  SetLength(Es, NE);
+  if Good then Result := jkWhole else Result := jkBad;
+end;
+
+{ Finishes the commit whose journal is still there.  One that is not whole was cut short before
+  any write it covers was made: removed, nothing replayed.  One that could not be read is neither:
+  it stays, and the folder does not open, since half of its commit may be stored. }
+function TEngine.ReplayJournal: LongInt;
+var
+  Path, Whole, AFile, Id, Rec, M: string;
+  I, St: LongInt;
+  Es: TJournalEntries;
+  Kind: TJournalKind;
+  Fsp: TFileState;
+begin
+  Path := FDir + '/' + JOURNAL_NAME;
+  M := '';
+  Kind := ReadJournal(FDir, Whole, Es, M);
+  if Kind = jkNone then Exit(MV_OK);
+  if Kind = jkUnread then
+    Exit(Fail(MV_IO, Path + ' cannot be read (' + M + '): a commit is not finished until it is; it was left as it is'));
+  if Kind = jkWhole then
   begin
-    { a whole journal: its Commit stored some of the writes, or none -- store them all again }
+    { its Commit stored some of the writes, or none -- store them all again }
     FReplaying := True;
     St := MV_OK;
-    for I := 0 to NE - 1 do
+    for I := 0 to High(Es) do
     begin
       AFile := Copy(Whole, Es[I].FAt, Es[I].FLen);
       Id := Copy(Whole, Es[I].IAt, Es[I].ILen);
       Rec := Copy(Whole, Es[I].RAt, Es[I].RLen);
+      { an id no write takes (only a damaged journal holds one): skipped, so no data file gets a
+        key its log cannot read back }
+      if not IsValidId(Id) then Continue;
       St := FileOf(AFile, Fsp);
       if St = MV_NO_FILE then
       begin
         St := MV_OK;
         Continue;                                { the file was deleted since }
       end;
-      { an id no write takes (only a damaged journal holds one): skipped, so no data file gets a
-        key its log cannot read back }
-      if not IsValidId(Id) then Continue;
       if St <> MV_OK then
       begin
         LastMsg := 'journal: ' + AFile + ': ' + LastMsg;
@@ -3807,11 +4022,11 @@ begin
   if IndexOf(Fsp, F) >= 0 then
     Exit(Fail(MV_INDEX_EXISTS, 'field ' + IStr(F) + ' of ' + AFile + ' is indexed already'));
   Cat := '';
-  CatGet(AFile, Cat);
+  St := CatGet(AFile, Cat);
+  if St <> MV_OK then Exit(St);
   Cat := Replace(Cat, CAT_INDEXES, -1, 0, IStr(F));
   Cat := Replace(Cat, CAT_IXCONV, DCount(Part(Cat, FM, CAT_INDEXES), VM), 0, Conv);
-  St := CatPut(AFile, Cat);
-  if St <> MV_OK then Exit(St);
+  { built first, then told to the catalog: an index that cannot be built was never there }
   N := Length(Fsp.IdxFields);
   SetLength(Fsp.IdxFields, N + 1);
   SetLength(Fsp.IdxConv, N + 1);
@@ -3819,39 +4034,25 @@ begin
   Fsp.IdxFields[N] := F;
   Fsp.IdxConv[N] := Conv;
   Fsp.IdxMulti[N] := 0;
-  St := IndexAll(Fsp, N);
+  St := IndexAll(Fsp, N);                        { (fails on a damaged record) }
+  if St = MV_OK then St := CatPut(AFile, Cat);
   if St <> MV_OK then
   begin
-    { a damaged record: the index is taken away again }
-    M := LastMsg;
-    DeleteIndex(AFile, F);
-    Exit(Fail(St, M));
+    ForgetIndex(Fsp, N);
+    Exit(St);
   end;
   Result := MV_OK;
 end;
 
-function TEngine.DeleteIndex(const AFile: string; F: LongInt): LongInt;
+{ Takes index At out of memory, and its entries. }
+procedure TEngine.ForgetIndex(Fsp: TFileState; At: LongInt);
 var
-  Fsp: TFileState;
-  St, At, P, I: LongInt;
-  Cat, Pre: string;
+  I, NK: LongInt;
+  Pre: string;
   Keys: TStringArray;
-  NK: LongInt;
   Node: TBtCursor;
 begin
-  St := FileOf(AFile, Fsp);
-  if St <> MV_OK then Exit(St);
-  At := IndexOf(Fsp, F);
-  if At < 0 then Exit(Fail(MV_NO_INDEX, 'field ' + IStr(F) + ' of ' + AFile + ' has no index'));
-  Cat := '';
-  CatGet(AFile, Cat);
-  if Locate(IStr(F), Cat, CAT_INDEXES, 0, P) then
-  begin
-    Cat := Remove(Cat, CAT_INDEXES, P);
-    Cat := Remove(Cat, CAT_IXCONV, P);
-    St := CatPut(AFile, Cat);
-    if St <> MV_OK then Exit(St);
-  end;
+  Pre := IStr(Fsp.IdxFields[At]) + #0;
   for I := At to High(Fsp.IdxFields) - 1 do
   begin
     Fsp.IdxFields[I] := Fsp.IdxFields[I + 1];
@@ -3861,8 +4062,6 @@ begin
   SetLength(Fsp.IdxFields, Length(Fsp.IdxFields) - 1);
   SetLength(Fsp.IdxConv, Length(Fsp.IdxConv) - 1);
   SetLength(Fsp.IdxMulti, Length(Fsp.IdxMulti) - 1);
-  { drop the index's entries }
-  Pre := IStr(F) + #0;
   Keys := nil;
   NK := 0;
   Node := Fsp.Idx.Ceiling(Pre);
@@ -3875,6 +4074,29 @@ begin
   end;
   for I := 0 to NK - 1 do
     Fsp.Idx.Remove(Keys[I]);
+end;
+
+function TEngine.DeleteIndex(const AFile: string; F: LongInt): LongInt;
+var
+  Fsp: TFileState;
+  St, At, P: LongInt;
+  Cat: string;
+begin
+  St := FileOf(AFile, Fsp);
+  if St <> MV_OK then Exit(St);
+  At := IndexOf(Fsp, F);
+  if At < 0 then Exit(Fail(MV_NO_INDEX, 'field ' + IStr(F) + ' of ' + AFile + ' has no index'));
+  Cat := '';
+  St := CatGet(AFile, Cat);
+  if St <> MV_OK then Exit(St);
+  if Locate(IStr(F), Cat, CAT_INDEXES, 0, P) then
+  begin
+    Cat := Remove(Cat, CAT_INDEXES, P);
+    Cat := Remove(Cat, CAT_IXCONV, P);
+    St := CatPut(AFile, Cat);
+    if St <> MV_OK then Exit(St);
+  end;
+  ForgetIndex(Fsp, At);
   Result := MV_OK;
 end;
 
@@ -4169,7 +4391,8 @@ begin
   if (not IsValidUtf8(Desc)) or (Pos(FM, Desc) > 0) or (Pos(VM, Desc) > 0) then
     Exit(Fail(MV_BAD_ARGUMENT, 'a description is UTF-8 text with no field or value marks'));
   Cat := '';
-  CatGet(AFile, Cat);
+  St := CatGet(AFile, Cat);
+  if St <> MV_OK then Exit(St);
   Up := UpperA(Nm);
   Names := Part(Cat, FM, CAT_NAMES);
   P := DCount(Names, VM) + 1;
@@ -4210,7 +4433,8 @@ begin
   St := FileOf(AFile, Fsp);
   if St <> MV_OK then Exit(St);
   Cat := '';
-  CatGet(AFile, Cat);
+  St := CatGet(AFile, Cat);
+  if St <> MV_OK then Exit(St);
   P := FindName(Cat, Nm);
   if P = 0 then Exit(Fail(MV_NOT_FOUND, 'no field ' + Nm + ' in the dictionary of ' + AFile));
   for A := CAT_NAMES to CAT_DESC do
@@ -4228,7 +4452,8 @@ begin
   St := FileOf(AFile, Fsp);
   if St <> MV_OK then Exit(St);
   Cat := '';
-  CatGet(AFile, Cat);
+  St := CatGet(AFile, Cat);
+  if St <> MV_OK then Exit(St);
   P := FindName(Cat, Nm);
   if P = 0 then Exit(Fail(MV_NOT_FOUND, 'no field ' + Nm + ' in the dictionary of ' + AFile));
   Result_ := Extract(Cat, CAT_FIELDS, P) + FM + Extract(Cat, CAT_OCONV, P) + FM +
@@ -4245,7 +4470,8 @@ begin
   St := FileOf(AFile, Fsp);
   if St <> MV_OK then Exit(St);
   Cat := '';
-  CatGet(AFile, Cat);
+  St := CatGet(AFile, Cat);
+  if St <> MV_OK then Exit(St);
   Names := Part(Cat, FM, CAT_NAMES);
   Result_ := '';
   for I := 1 to DCount(Names, VM) do
@@ -4265,7 +4491,8 @@ begin
   St := FileOf(AFile, Fsp);
   if St <> MV_OK then Exit(St);
   Cat := '';
-  CatGet(AFile, Cat);
+  St := CatGet(AFile, Cat);
+  if St <> MV_OK then Exit(St);
   N := DCount(Part(Cat, FM, CAT_NAMES), VM);
   SetLength(Results, CAT_DESC - CAT_NAMES + 1);
   for A := CAT_NAMES to CAT_DESC do
@@ -4293,7 +4520,8 @@ begin
   St := FileOf(AFile, Fsp);
   if St <> MV_OK then Exit(St);
   Cat := '';
-  CatGet(AFile, Cat);
+  St := CatGet(AFile, Cat);
+  if St <> MV_OK then Exit(St);
   if Mode = 0 then V := '' else V := IStr(Mode);
   St := CatPut(AFile, ReplacePart(Cat, FM, CAT_SYNC, V));
   if St <> MV_OK then Exit(St);
@@ -4312,7 +4540,8 @@ begin
   St := FileOf(AFile, Fsp);
   if St <> MV_OK then Exit(St);
   Cat := '';
-  CatGet(AFile, Cat);
+  St := CatGet(AFile, Cat);
+  if St <> MV_OK then Exit(St);
   if MaxBytes = 0 then V := '' else V := IStr(MaxBytes);
   Cat := ReplacePart(Cat, FM, CAT_MAXBYTES, V);
   if MaxRecs = 0 then V := '' else V := IStr(MaxRecs);
@@ -4361,7 +4590,8 @@ begin
   if not FIsOpen then Exit(Fail(MV_NOT_OPEN, 'database not open'));
   if not IsValidName(Nm) then Exit(Fail(MV_BAD_NAME, 'sequence names are like file names'));
   Rec := '';
-  CatGet(SEQ_KEY, Rec);
+  St := CatGet(SEQ_KEY, Rec);
+  if St <> MV_OK then Exit(St);
   if not Locate(Nm, Rec, 1, 0, P) then Rec := Replace(Rec, 1, P, 0, Nm);
   V := ValLng(Extract(Rec, 2, P)) + 1;
   St := CatPut(SEQ_KEY, Replace(Rec, 2, P, 0, IStr(V)));
@@ -4373,13 +4603,14 @@ end;
 function TEngine.SetSeq(const Nm, Value: string): LongInt;
 var
   Rec: string;
-  P: LongInt;
+  P, St: LongInt;
 begin
   if not FIsOpen then Exit(Fail(MV_NOT_OPEN, 'database not open'));
   if not IsValidName(Nm) then Exit(Fail(MV_BAD_NAME, 'sequence names are like file names'));
   if not IsWholeNumber(Value) then Exit(Fail(MV_BAD_ARGUMENT, 'a sequence holds a whole number'));
   Rec := '';
-  CatGet(SEQ_KEY, Rec);
+  St := CatGet(SEQ_KEY, Rec);
+  if St <> MV_OK then Exit(St);
   if not Locate(Nm, Rec, 1, 0, P) then Rec := Replace(Rec, 1, P, 0, Nm);
   Result := CatPut(SEQ_KEY, Replace(Rec, 2, P, 0, IStr(ValLng(Value))));
 end;
@@ -4397,7 +4628,8 @@ begin
     if St <> MV_OK then Exit(St);
   end;
   Opts := '';
-  CatGet(OPTIONS_KEY, Opts);
+  St := CatGet(OPTIONS_KEY, Opts);
+  if St <> MV_OK then Exit(St);
   St := CatPut(OPTIONS_KEY, ReplacePart(Opts, FM, OPT_AUDIT, AFile));
   if St <> MV_OK then Exit(St);
   AuditFile := AFile;
@@ -4461,12 +4693,12 @@ end;
 function TEngine.BackupBegin(const Folder: string; Plan: TBackupPlan): LongInt;
 var
   Names, Keys: TStringArray;
-  NN, I, K: LongInt;
-  Src, Cat: string;
+  NN, I, K, St: LongInt;
+  Src, Cat, M: string;
   F: cint;
   N: Int64;
   Fsp: TFileState;
-  StB: Stat;
+  Kind: TPathKind;
 begin
   if not FIsOpen then Exit(Fail(MV_NOT_OPEN, 'database not open'));
   if PathExists(Folder) or PathExists(Folder + '.partial') then
@@ -4486,23 +4718,33 @@ begin
   for I := 0 to NN - 1 do
   begin
     Src := FDir + '/' + Names[I] + '.mvf';
-    if not IsFilePath(Src) then
+    { what cannot be read here fails the backup: it is never left out or taken for empty }
+    M := '';
+    Kind := KindOfPath(Src, M);
+    if Kind = pkUnknown then Exit(Fail(MV_IO, Names[I] + ': ' + M));
+    if Kind <> pkFile then
     begin
       Cat := '';
-      if (I > 0) and (CatGet(Names[I], Cat) = MV_OK) and (Part(Cat, FM, CAT_HASDATA) = '1') then
+      if I > 0 then
+      begin
+        St := CatGet(Names[I], Cat);
+        if St <> MV_OK then Exit(St);
+      end;
+      if (I = 0) or (Part(Cat, FM, CAT_HASDATA) = '1') then
         Exit(Fail(MV_CORRUPT, Src + ' is missing: the backup would not be whole'));
       Continue;                                  { a file from 0.2.0 never written has no data yet }
     end;
-    FillChar(StB, SizeOf(StB), 0);
     F := FpOpen(Src, O_RDONLY or O_CLOEXEC);
     if F < 0 then Exit(Fail(MV_IO, Names[I] + ': ' + FsErrText(fpgeterrno)));
-    N := 0;
     if I = 0 then
       N := FCatalog.SizeOnDisk
     else if FFiles.TryGetValue(Names[I], Fsp) then
       N := Fsp.Store.SizeOnDisk
-    else if FpFStat(F, StB) = 0 then
-      N := StB.st_size;
+    else if not SizeOfFd(F, N, M) then
+    begin
+      FpClose(F);
+      Exit(Fail(MV_IO, Names[I] + ': ' + M));
+    end;
     K := Length(Plan.Names);
     SetLength(Plan.Names, K + 1);
     SetLength(Plan.Files, K + 1);
@@ -4533,20 +4775,31 @@ var
 
   { every byte of file I was copied and checked: cuts off what an open would }
   procedure Judge;
+  var
+    Kind: TBadKind;
   begin
-    if not Ck.Finish and
-       (Plan.Opened[I] or
-        ((Ck.BadAt >= 0) and not IsTornAt(Plan.Files[I], Plan.Paths[I], Ck.BadAt, Plan.Lengths[I]))) then
+    Kind := bkTorn;
+    if not Ck.Finish then
+      if Plan.Opened[I] then
+        Kind := bkDamage
+      else if Ck.BadAt >= 0 then
+        Kind := KindOfBad(Plan.Files[I], Plan.Paths[I], Ck.BadAt, Plan.Lengths[I], M);
+    if Kind = bkUnread then
+    begin
+      Ok := False;
+      Exit;
+    end;
+    if Kind = bkDamage then
     begin
       Msg := Plan.Names[I] + ' is damaged at byte ' + IStr(Ck.LogEnd) + ': no backup was made (restore the file ' +
              'from an earlier one; mvmini-server --check names every damaged file)';
       St := MV_CORRUPT;
       Exit;
     end;
-    if (Ck.Keeps < Plan.Lengths[I]) and (FpFtruncate(Dst, Ck.Keeps) <> 0) then
+    if (Ck.Keeps < Plan.Lengths[I]) and not CutFd(Dst, Ck.Keeps, M) then
     begin
       Ok := False;
-      M := FsErrText(fpgeterrno);
+      Exit;
     end;
     List := List + Plan.Names[I] + '.mvf ' + IStr(Ck.Keeps) + ' ' + IStr(Ck.Entries) + LineEnding;
   end;
@@ -4554,9 +4807,20 @@ var
 begin
   PartDir := Plan.Folder + '.partial';
   M := '';
-  if not CreateDirAll(PartDir, PRIVATE_DIR, M) then
+  if not CreateDirAll(FolderOf(PartDir), PRIVATE_DIR, M) then
   begin
     Msg := M;
+    Exit(MV_IO);
+  end;
+  { the folder is this backup's own: another to the same place may have begun since BackupBegin }
+  if FpMkdir(PartDir, PRIVATE_DIR) <> 0 then
+  begin
+    if fpgeterrno = ESysEEXIST then
+    begin
+      Msg := PartDir + ' exists: another backup is being made there, or one was cut short';
+      Exit(MV_FILE_EXISTS);
+    end;
+    Msg := FsErrText(fpgeterrno);
     Exit(MV_IO);
   end;
   Buf := '';
@@ -4572,10 +4836,10 @@ begin
     begin
       Want := Plan.Lengths[I] - At;
       if Want > PIECE then Want := PIECE;
-      Got := FpPRead(Plan.Files[I], PChar(Buf), Want, At);
+      Got := PReadFd(Plan.Files[I], PChar(Buf), Want, At, M);
       if Got < 0 then
       begin
-        Msg := Plan.Names[I] + ': ' + FsErrText(fpgeterrno);
+        Msg := Plan.Names[I] + ': ' + M;
         St := MV_IO;
         Break;
       end;

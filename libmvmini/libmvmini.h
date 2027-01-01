@@ -92,6 +92,12 @@ enum {
     MV_USER = 1000
 };
 
+/* ---- CMD_SETFILESYNC's second argument, as decimal text: as the folder was opened, every write
+ * flushed, or none (a power cut may then lose the last ones) */
+enum {
+    MV_SYNC_DEFAULT = 0,  MV_SYNC_ON = 1,         MV_SYNC_OFF = 2
+};
+
 /* ---- command numbers: the first argument of mv_exec, as decimal text ("6" for CMD_READ).
  * The arguments of each are the protocol's (book, appendix A; mvmini/mvmini.pas shows each
  * call's command). */
@@ -126,7 +132,7 @@ typedef struct mv_reply {
     const size_t *lengths;          /* their lengths in bytes (the NUL not counted) */
 } mv_reply;
 
-/* The MV Mini release ("0.3.1") and the wire protocol whose commands mv_exec runs (2).
+/* The MV Mini release ("0.3.2") and the wire protocol whose commands mv_exec runs (2).
  * Constant strings: not freed. */
 const char *mv_version(void);
 int mv_protocol(void);

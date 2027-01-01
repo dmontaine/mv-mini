@@ -57,7 +57,7 @@ __all__ = [
     "PROTOCOL", "MIN_PROTOCOL", "CLIENT_VERSION",
 ]
 
-CLIENT_VERSION = "0.3.1"        # the MV Mini release this client follows
+CLIENT_VERSION = "0.3.2"        # the MV Mini release this client follows
 PROTOCOL = 2                    # the wire protocol it speaks
 MIN_PROTOCOL = 1                # the oldest server protocol it works with
 MAX_FRAME = 300 * 1024 * 1024   # the largest frame either side sends
@@ -1751,11 +1751,17 @@ class Database:
             nm, num = part(ln, "\t", 1), part(ln, "\t", 2)
             if not is_valid_name(nm):
                 raise MvError(MV_BAD_NAME, "line %d: bad field name '%s'" % (k, nm))
-            if not num.isdigit() or int(num) < 1:
+            # digits only, 1 to 2147483647: the same in every client
+            if not (num.isascii() and num.isdigit() and 1 <= int(num[:4000]) <= 2147483647):
                 raise MvError(MV_BAD_ARGUMENT, "line %d: bad field number '%s'" % (k, num))
             for c in (part(ln, "\t", 3), part(ln, "\t", 4)):
                 if not is_valid_conversion(c):
                     raise MvError(MV_BAD_CONVERSION, "line %d: unknown conversion %s" % (k, c))
+            # as the engine asks: a line it refused below would leave the dictionary half changed
+            desc = part(ln, "\t", 5)
+            if FM in desc or VM in desc or any("\ud800" <= c <= "\udfff" for c in desc):
+                raise MvError(MV_BAD_ARGUMENT,
+                              "line %d: a description is UTF-8 text with no field or value marks" % k)
             todo.append((k, ln))
         if replace_all:
             self.clear_dictionary(file)

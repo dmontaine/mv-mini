@@ -46,8 +46,9 @@ const
 var
   FD: cint;
   St: Stat;
-  Buf: string;
+  Buf, M: string;
   At, Got, Size: Int64;
+  Kind: TBadKind;
 begin
   FD := FpOpen(Path, O_RDONLY or O_CLOEXEC);
   if FD < 0 then
@@ -85,7 +86,15 @@ begin
       Say(Nm + ': whole, ' + IntToStr(Ck.Entries) + ' entries, ' + IntToStr(Ck.LogEnd) + ' bytes');
       Exit(WHOLE);
     end;
-    if (Ck.BadAt >= 0) and not IsTornAt(FD, Path, Ck.BadAt, Size) then
+    M := '';
+    Kind := bkTorn;
+    if Ck.BadAt >= 0 then Kind := KindOfBad(FD, Path, Ck.BadAt, Size, M);
+    if Kind = bkUnread then
+    begin
+      Say(Nm + ': DAMAGED: cannot be read after byte ' + IntToStr(Ck.BadAt) + ': ' + M);
+      Exit(DAMAGED);
+    end;
+    if Kind = bkDamage then
     begin
       Say(Nm + ': DAMAGED at byte ' + IntToStr(Ck.BadAt) + ' of ' + IntToStr(Size) + ', after ' + IntToStr(Ck.Entries) +
           ' whole entries');
@@ -161,7 +170,8 @@ var
   Lock: cint;
   Ck: TLogCheck;
   Files, Found, Names: TStringList;
-  Bytes, None, Nm: string;
+  Bytes, None, Nm, M: string;
+  Es: TJournalEntries;
   I, St: LongInt;
   R: TSearchRec;
   CatalogOk: Boolean;
@@ -198,6 +208,11 @@ begin
   try
     if not IsFilePath(Folder + '/_catalog.mvf') then
     begin
+      if DataWithoutCatalog(Folder, Nm, M) and (Nm <> '') then
+      begin
+        Say('_catalog.mvf: DAMAGED: it is missing, and the folder holds ' + Nm + ': restore it from a backup');
+        Exit(DAMAGED);
+      end;
       Say(Folder + ' has no _catalog.mvf: not a database folder, or its catalog is missing');
       Exit(UNCHECKED);
     end;
@@ -235,8 +250,17 @@ begin
       end;
     if (Lock < 0) and IsFilePath(Folder + '/' + BACKUP_LIST) then
       Result := Worse(Result, CheckList(Folder + '/' + BACKUP_LIST, Found, Say));
-    if PathExists(Folder + '/' + JOURNAL_NAME) then
-      Say('a commit was cut short: the next open finishes it (' + JOURNAL_NAME + ')');
+    M := '';
+    case ReadJournal(Folder, Bytes, Es, M) of
+      jkWhole: Say('a commit was cut short: the next open finishes it (' + JOURNAL_NAME + ')');
+      jkBad: Say('a commit was cut short before it stored anything: the next open takes what is left of it away (' +
+                 JOURNAL_NAME + ')');
+      jkUnread:
+        begin
+          Say(JOURNAL_NAME + ': DAMAGED: a commit was cut short, and what would finish it cannot be read: ' + M);
+          Result := DAMAGED;
+        end;
+    end;
   finally
     Files.Free;
     Found.Free;

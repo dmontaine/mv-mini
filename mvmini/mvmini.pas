@@ -41,7 +41,7 @@ interface
 uses SysUtils, MvTls;
 
 const
-  MVMINI_VERSION = '0.3.1';      { the MV Mini release: the one place it is set }
+  MVMINI_VERSION = '0.3.2';      { the MV Mini release: the one place it is set }
   CLIENT_VERSION = MVMINI_VERSION;
   PROTOCOL = 2;                  { the wire protocol it speaks }
   MIN_PROTOCOL = 1;              { the oldest server protocol it works with }
@@ -2713,11 +2713,27 @@ function TMvDatabase.ImportDictionary(const AFile, Text: string; ReplaceAll: Boo
 var
   Lines: TStringArray;
   Cnt, P, Q, K: LongInt;
-  Ln, Have, Nm, Num: string;
+  Ln, Have, Nm, Num, Desc: string;
 
   function Skip(const L: string): Boolean;
   begin
     Result := (TrimSpaces(L) = '') or (Copy(LTrimSpaces(L), 1, 1) = '#');
+  end;
+
+  { digits only, 1 to 2147483647: the same in every client }
+  function IsFieldNumber(const S: string): Boolean;
+  var
+    C: Char;
+    N: Int64;
+  begin
+    N := 0;
+    for C in S do
+    begin
+      if not (C in ['0'..'9']) then Exit(False);
+      N := N * 10 + Ord(C) - Ord('0');
+      if N > High(LongInt) then Exit(False);
+    end;
+    Result := N >= 1;
   end;
 
 begin
@@ -2745,12 +2761,16 @@ begin
     Num := Part(Ln, #9, 2);
     if not IsValidName(Nm) then
       Exit(Note(MV_BAD_NAME, 'line ' + Str_(K + 1) + ': bad field name ''' + Nm + ''''));
-    if ValInt(Num) < 1 then
+    if not IsFieldNumber(Num) then
       Exit(Note(MV_BAD_ARGUMENT, 'line ' + Str_(K + 1) + ': bad field number ''' + Num + ''''));
     if not IsValidConversion(Part(Ln, #9, 3)) then
       Exit(Note(MV_BAD_CONVERSION, 'line ' + Str_(K + 1) + ': unknown conversion ' + Part(Ln, #9, 3)));
     if not IsValidConversion(Part(Ln, #9, 4)) then
       Exit(Note(MV_BAD_CONVERSION, 'line ' + Str_(K + 1) + ': unknown conversion ' + Part(Ln, #9, 4)));
+    { (as the engine asks: a line it refused below would leave the dictionary half changed) }
+    Desc := Part(Ln, #9, 5);
+    if (not IsValidUtf8(Desc)) or (Pos(FM, Desc) > 0) or (Pos(VM, Desc) > 0) then
+      Exit(Note(MV_BAD_ARGUMENT, 'line ' + Str_(K + 1) + ': a description is UTF-8 text with no field or value marks'));
   end;
   if ReplaceAll then
   begin

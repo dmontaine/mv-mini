@@ -1110,6 +1110,12 @@ begin
     Db.ListFields('BOOKS2', V); Check(DCount(V, FM) = 3, 'imported 3 fields');
     CheckSt(Db.ImportDictionary('BOOKS2', 'X'#9'1'#10'bad line', True), MV_BAD_NAME, 'import checks every line first');
     Db.ListFields('BOOKS2', V); Check(DCount(V, FM) = 3, 'a failed import changes nothing');
+    CheckSt(Db.ImportDictionary('BOOKS2', 'X'#9'1'#10'Y'#9'2'#9#9#9'caf'#$E9, True), MV_BAD_ARGUMENT, 'a description that is not UTF-8');
+    CheckSt(Db.ImportDictionary('BOOKS2', 'X'#9'1'#10'Y'#9'2'#9#9#9'a' + VM + 'b', True), MV_BAD_ARGUMENT, 'or holds a mark');
+    CheckSt(Db.ImportDictionary('BOOKS2', 'X'#9'12abc', True), MV_BAD_ARGUMENT, 'a number with more after it');
+    CheckSt(Db.ImportDictionary('BOOKS2', 'X'#9'4294967297', True), MV_BAD_ARGUMENT, 'a number too large');
+    CheckSt(Db.ImportDictionary('BOOKS2', 'X'#9, True), MV_BAD_ARGUMENT, 'no number');
+    Db.ListFields('BOOKS2', V); Check(DCount(V, FM) = 3, 'nor do these change anything');
     Db.CreateFile('BOOKS3');
     CheckSt(Db.CopyDictionary('BOOKS', 'BOOKS3'), MV_OK, 'CopyDictionary');
     Db.GetField('BOOKS3', 'DUE', Fno, Fo, Fi, D); Check(Fno = 7, 'copied field');

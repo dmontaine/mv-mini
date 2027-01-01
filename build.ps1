@@ -116,6 +116,8 @@ if ($laz) {
     Set-PeAslr (Join-Path $out 'mvbrowser.exe')
     Write-Host 'built: mvbrowser (Lazarus)'
 } else {
+    # one from an earlier build would go into a release
+    Remove-Item (Join-Path $out 'mvbrowser.exe') -Force -ErrorAction SilentlyContinue
     Write-Host '(mvbrowser skipped: no lazbuild)'
 }
 

@@ -196,6 +196,10 @@ local ok_main, err_main = pcall(function()
     eq(db:export_dictionary("P2"), text, "the copy is the same")
     r, msg = db:import_dictionary("P2", "OK\t1\nbad!\t2\n")
     check(r == nil and msg:find("line 2"), "import_dictionary names the bad line")
+    for _, bad in ipairs { "2\t\t\tcaf\233", "2\t\t\ta" .. VM .. "b", "2abc", "4294967297", "0" } do
+        r, msg = db:import_dictionary("P2", "X\t1\nY\t" .. bad, true)
+        check(r == nil and msg:find("line 2"), "import_dictionary refuses " .. bad)
+    end
     eq(#db:list_fields("P2"), 2, "and changes nothing")
     check(db:rename_field("P2", "NAME", "FULLNAME"), "rename_field")
     eq(db:field_no("P2", "FULLNAME"), 1, "renamed")

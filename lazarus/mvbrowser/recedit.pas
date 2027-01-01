@@ -118,6 +118,8 @@ function ConvertRecord(Edit: TRecordEdit; const Rec: string): string;
 
 implementation
 
+uses {$IFDEF UNIX}BaseUnix{$ELSE}MvOs{$ENDIF}, MvStore;
+
 function TrimFields(const Rec: string): string;          { trailing empty fields are not stored }
 begin
   Result := Rec;
@@ -833,26 +835,74 @@ begin
   Result := True;
 end;
 
-function WriteText(const FileName, Text: string; out Why: string): Boolean;
+procedure PutText(const Path, Text: string; Mode: Word);
 var
   F: TFileStream;
 begin
-  Why := '';
+  F := TFileStream.Create(Path, Mode);
   try
-    F := TFileStream.Create(FileName, fmCreate);
-    try
-      if Text <> '' then F.WriteBuffer(Text[1], Length(Text));
-    finally
-      F.Free;
-    end;
-    Result := True;
-  except
-    on Ex: Exception do
-    begin
-      Why := Ex.Message;
-      Result := False;
-    end;
+    if Text <> '' then F.WriteBuffer(Text[1], Length(Text));
+    if Mode <> fmCreate then F.Size := Length(Text);
+    if not FileFlush(F.Handle) then raise EWriteError.Create('the file could not be written to the disk');
+  finally
+    F.Free;
   end;
+end;
+
+{ Written whole beside FileName first, then given its name: when it fails, the file that was there
+  (an earlier export) is still there.  Only where nothing can be made beside it is it written over. }
+function WriteText(const FileName, Text: string; out Why: string): Boolean;
+var
+  Name_, Part_: string;
+  N: LongInt;
+  H: THandle;
+{$IFDEF UNIX}
+  St: Stat;
+  To_: string;
+{$ENDIF}
+begin
+  Why := '';
+  Name_ := FileName;
+{$IFDEF UNIX}
+  { a link stays a link: the file it points at is the one replaced }
+  N := 0;
+  while N < 10 do
+  begin
+    To_ := fpReadLink(Name_);
+    if To_ = '' then Break;
+    if To_[1] <> '/' then To_ := ExtractFilePath(Name_) + To_;
+    Name_ := To_;
+    Inc(N);
+  end;
+{$ENDIF}
+  N := 0;
+  repeat
+    Inc(N);
+    Part_ := Name_ + '.part' + IntToStr(N);
+  until not PathExists(Part_);
+  Result := False;
+  try
+    if FileExists(Name_) then
+    begin
+      H := FileCreate(Part_);
+      if H = THandle(-1) then
+      begin
+        PutText(Name_, Text, fmOpenReadWrite);
+        Exit(True);
+      end;
+      FileClose(H);
+    end;
+    PutText(Part_, Text, fmCreate);
+{$IFDEF UNIX}
+    { who may read it stays as it was }
+    if FpStat(Name_, St) = 0 then FpChmod(Part_, St.st_mode and &777);
+{$ENDIF}
+    Result := RenamePath(Part_, Name_);
+    if not Result then Why := FileName + ': ' + FsErrText(fpgeterrno);
+  except
+    on Ex: Exception do Why := Ex.Message;
+  end;
+  if not Result and PathExists(Part_) then DeleteFile(Part_);
 end;
 
 function ExportJson(Edit: TRecordEdit; const Ids, Recs: array of string): string;

@@ -214,6 +214,17 @@ class ClientChecks:
         self.assertEqual(db.get_field("PEOPLE", "CITY"), (2, "", "", "where they live"))
         self.assertEqual(db.get_dictionary("PEOPLE"), {"CITY": (2, "", "", "where they live")})
         self.assertEqual(mvmini.extract(db.file_info("PEOPLE"), 1), "3")
+        # an import with a mistake in a later line changes nothing, the old dictionary included
+        for bad, status in (("Y\t2\t\t\ta" + mvmini.VM + "b", mvmini.MV_BAD_ARGUMENT),
+                            ("Y\t2\t\t\tcaf\udce9", mvmini.MV_BAD_ARGUMENT),
+                            ("Y\t2abc", mvmini.MV_BAD_ARGUMENT), ("Y\t4294967297", mvmini.MV_BAD_ARGUMENT),
+                            ("Y\t\u0662", mvmini.MV_BAD_ARGUMENT), ("Y\t0", mvmini.MV_BAD_ARGUMENT),
+                            ("bad!\t1", mvmini.MV_BAD_NAME)):
+            with self.assertRaises(mvmini.MvError) as e:
+                db.import_dictionary("PEOPLE", "X\t1\n" + bad, True)
+            self.assertEqual(e.exception.status, status, bad.encode("utf-8", "surrogateescape"))
+            self.assertIn("line 2", str(e.exception))
+        self.assertEqual(db.list_fields("PEOPLE"), ["CITY"])
 
     def test_watch(self):
         a, b = self.db(), self.db()

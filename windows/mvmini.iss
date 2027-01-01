@@ -5,7 +5,7 @@
 ; older one.  The database folder is made by the server, outside the program's folder, and no install or uninstall touches it.
 ; Nothing starts by itself when Windows does.
 ; Compile:  .\build.ps1 installer
-;      or:  ISCC /DVersion=0.3.1 /DFiles=C:\path\win-mvmini-0.3.1 /OC:\out windows\mvmini.iss
+;      or:  ISCC /DVersion=0.3.2 /DFiles=C:\path\win-mvmini-0.3.1 /OC:\out windows\mvmini.iss
 
 #ifndef Version
   #error Version is not given

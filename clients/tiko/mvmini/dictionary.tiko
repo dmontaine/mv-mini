@@ -77,6 +77,18 @@ function Database.ExportDictionary( byref file as const string, byref text as st
     return MV_OK
 end function
 
+'' A field number in the text form: digits only, 1 to 2147483647, the same in every client.
+private function IsFieldNumber( byref s as const string ) as boolean
+    dim as longint n = 0
+    for i as long = 1 to len( s )
+        dim as long c = asc( s, i )
+        if( ( c < 48 ) orelse ( c > 57 ) ) then return FALSE
+        n = n * 10 + ( c - 48 )
+        if( n > 2147483647 ) then return FALSE
+    next
+    return n >= 1
+end function
+
 '' Defines every field the text lists.  Every line is checked before any is defined, so a
 '' mistake changes nothing; LastError names the line.
 function Database.ImportDictionary( byref file as const string, byref text as const string, byval replaceAll as boolean ) as long
@@ -100,9 +112,14 @@ function Database.ImportDictionary( byref file as const string, byref text as co
         if( ( len( trim( ln ) ) = 0 ) orelse ( left( ltrim( ln ), 1 ) = "#" ) ) then continue for
         dim as string nm = Part( ln, tb, 1 ), num = Part( ln, tb, 2 )
         if( IsValidName( nm ) = FALSE ) then return this.Note( MV_BAD_NAME, "line " & ( k + 1 ) & ": bad field name '" & nm & "'" )
-        if( valint( num ) < 1 ) then return this.Note( MV_BAD_ARGUMENT, "line " & ( k + 1 ) & ": bad field number '" & num & "'" )
+        if( IsFieldNumber( num ) = FALSE ) then return this.Note( MV_BAD_ARGUMENT, "line " & ( k + 1 ) & ": bad field number '" & num & "'" )
         if( IsValidConversion( Part( ln, tb, 3 ) ) = FALSE ) then return this.Note( MV_BAD_CONVERSION, "line " & ( k + 1 ) & ": unknown conversion " & Part( ln, tb, 3 ) )
         if( IsValidConversion( Part( ln, tb, 4 ) ) = FALSE ) then return this.Note( MV_BAD_CONVERSION, "line " & ( k + 1 ) & ": unknown conversion " & Part( ln, tb, 4 ) )
+        '' (as the engine asks: a line it refused below would leave the dictionary half changed)
+        dim as string desc = Part( ln, tb, 5 )
+        if( ( IsValidUtf8( desc ) = FALSE ) orelse ( instr( desc, FM ) > 0 ) orelse ( instr( desc, VM ) > 0 ) ) then
+            return this.Note( MV_BAD_ARGUMENT, "line " & ( k + 1 ) & ": a description is UTF-8 text with no field or value marks" )
+        end if
     next
     if( replaceAll ) then
         st = this.ClearDictionary( file )

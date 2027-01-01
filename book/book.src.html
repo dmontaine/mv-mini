@@ -1034,6 +1034,7 @@ print mvmini.Extract( rec, 2 )</pre>
 <tr><td><code><i>NAME</i>.mvf</code></td><td>one per file: its records</td></tr>
 <tr><td><code><i>NAME</i>.mvx</code></td><td>the file's id map and indexes, saved when it was last closed cleanly, so the next open is faster. It can always be deleted</td></tr>
 <tr><td><code>_journal.mvj</code></td><td>only while a transaction that writes to several files is being stored (chapter 7)</td></tr>
+<tr><td><code><i>NAME</i>.mvf.kept</code></td><td>a data file the catalog did not know, found when a file of that name was created. It is set aside, and MV Mini doesn't use it. Delete it when you are sure you don't need it</td></tr>
 <tr><td><code>server.token</code></td><td>the token <code>mvmini-server</code> made, when it was given none (chapter 10)</td></tr>
 </table>
 <p>Everything MV Mini creates is its owner's alone, whatever the umask: the folder and backup folders are 0700 and every file 0600. For an embedded database these modes are the whole of its access control. Files are opened so that no program the server might start inherits them.</p>
@@ -1082,14 +1083,15 @@ print mvmini.Extract( rec, 2 )</pre>
 <p><code>Db.Backup(Folder)</code> copies the whole database into a new folder while it runs. It notes how long each file is at one moment and copies exactly that much, so the copy is consistent across files, and writes go on while it copies. The copy is made in <code>Folder.partial</code> and renamed to <code>Folder</code> when it is whole and flushed. The folder is on the machine the database is on, and must not exist yet. A server started with <code>--backup-dir</code> takes only a plain folder name, made inside that directory (chapter 10). The copy is an ordinary database folder: open it, serve it, or archive it.</p>
 <pre class="code">Db.Backup('/backup/mvmini-' + FormatDateTime('yyyymmdd', Date));</pre>
 <p>Every entry is checked as it is copied. If one is damaged, the backup answers <code>MV_CORRUPT</code> with the file's name and makes no folder, so a damaged file can't replace your last good backup unnoticed. The backup also holds <code>backup-list.txt</code>, a list of its files and their sizes, which <code>--check</code> uses to find a file that is missing or cut short. MV Mini itself doesn't need it.</p>
-<p>A folder can also be copied with ordinary tools once the server is stopped (or the embedded program has closed it).</p>
+<p>If anything can't be read or written, the backup answers <code>MV_IO</code> and leaves no folder.</p>
+<p>A folder can also be copied with ordinary tools once the server is stopped (or the embedded program has closed it). Copy all of it: a folder that has data files and no <code>_catalog.mvf</code> answers <code>MV_CORRUPT</code> and is left as it is. Put the catalog back from a backup.</p>
 
 <h2>Checking a folder</h2>
 <p><code>mvmini-server --check FOLDER</code> reads and checks every entry of every file of a folder that no program has open, such as a backup. It changes nothing and prints what it finds. Its exit status suits a script:</p>
 <table>
 <tr><th>Status</th><th></th></tr>
 <tr><td>0</td><td>every file is whole</td></tr>
-<tr><td>1</td><td>something is damaged or missing</td></tr>
+<tr><td>1</td><td>something is damaged or missing, or could not be read</td></tr>
 <tr><td>2</td><td>the folder could not be checked, for example because a program has it open</td></tr>
 <tr><td>3</td><td>nothing is damaged, but the end of a file was cut short, by a crash or by an incomplete copy</td></tr>
 </table>
@@ -1399,7 +1401,7 @@ The integers are little-endian 32-bit. <code>total</code> counts the bytes after
 <h2>The journal: _journal.mvj</h2>
 <pre class="code">"MVJ1"  bodyLen(4)  crc32(4)  body
 body:   count(4)  { op(1)  fileLen(4) file  idLen(4) id  recLen(4) rec } × count</pre>
-<p>It is there only while a transaction over several files is being stored. Opening a folder replays a journal whose CRC is good and whose every length lies inside its body, and removes it; any other journal is removed with nothing replayed.</p>
+<p>It is there only while a transaction over several files is being stored. Opening a folder replays a journal whose CRC is good and whose every length lies inside its body, and removes it; any other journal was cut short before it stored anything, and is removed with nothing replayed. If the journal can't be read, the open answers <code>MV_IO</code> and the journal stays for the next open.</p>
 
 <h2>The lock: mvmini.lock</h2>
 <p>An empty file. The program that owns the folder holds an exclusive <code>flock</code> on it for as long as it is open.</p>

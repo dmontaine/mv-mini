@@ -12,8 +12,42 @@ program browsertest;
 {$IFDEF WINDOWS}{$R ../mvmini/mvmini-utf8.rc}{$ENDIF}
 
 uses
-  {$IFDEF UNIX}cthreads,{$ENDIF}
+  {$IFDEF UNIX}cthreads, BaseUnix,{$ENDIF}
   SysUtils, MvMini, MvEmbedded, RecEdit;
+
+function TextOf(const Path: string): string;
+var
+  F: THandle;
+begin
+  Result := '';
+  F := FileOpen(Path, fmOpenRead);
+  if F = THandle(-1) then Exit;
+  SetLength(Result, 10000);
+  SetLength(Result, FileRead(F, Result[1], 10000));
+  FileClose(F);
+end;
+
+{$IFDEF UNIX}
+var
+  St: Stat;
+  WasLimit: TRLimit;
+
+{ no file may grow past N bytes, as on a full disk; -1: as before }
+procedure LimitFiles(N: Int64);
+var
+  L: TRLimit;
+begin
+  if N < 0 then L := WasLimit
+  else
+  begin
+    FpGetRLimit(RLIMIT_FSIZE, @WasLimit);
+    FpSignal(SIGXFSZ, SignalHandler(SIG_IGN));
+    L := WasLimit;
+    L.rlim_cur := N;
+  end;
+  FpSetRLimit(RLIMIT_FSIZE, @L);
+end;
+{$ENDIF}
 
 var
   Passed, Failed: LongInt;
@@ -312,6 +346,33 @@ begin
   Check(not ReadRecords(Mine, 'NONE', Ids, Got, Recs, Why) and (Why <> ''), 'no such file: ' + Why);
   Check(WriteText(Tmp + DirectorySeparator + 'out.txt', 'Zoë', Why), 'a file written');
   Check(not WriteText(Tmp + DirectorySeparator + 'none' + DirectorySeparator + 'out.txt', 'x', Why) and (Why <> ''), 'or why not');
+  Check(WriteText(Tmp + DirectorySeparator + 'out.txt', 'second', Why), 'over the first');
+  Check(TextOf(Tmp + DirectorySeparator + 'out.txt') = 'second', 'which it replaces');
+  Check(not FileExists(Tmp + DirectorySeparator + 'out.txt.part1'), 'leaving nothing else');
+{$IFDEF UNIX}
+  { a write that fails keeps what was there }
+  FpChmod(Tmp + '/out.txt', &600);
+  LimitFiles(1000);
+  Check(not WriteText(Tmp + '/out.txt', StringOfChar('x', 5000), Why) and (Why <> ''), 'a full disk: ' + Why);
+  LimitFiles(-1);
+  Check(TextOf(Tmp + '/out.txt') = 'second', 'keeps the export that was there');
+  Check(not FileExists(Tmp + '/out.txt.part1'), 'and no part of the new one');
+  fpSymLink('out.txt', PChar(Tmp + '/link.txt'));
+  Check(WriteText(Tmp + '/link.txt', 'third', Why), 'through a link');
+  Check((TextOf(Tmp + '/out.txt') = 'third') and (fpReadLink(Tmp + '/link.txt') = 'out.txt'), 'to the file it points at');
+  FpStat(Tmp + '/out.txt', St);
+  Check((St.st_mode and &777) = &600, 'whose readers stay the same');
+  { a folder nothing can be made in, with a file that can be written }
+  if FpGetEUid <> 0 then
+  begin
+    fpMkdir(Tmp + '/shut', &700);
+    WriteText(Tmp + '/shut/out.txt', 'a long first text', Why);
+    FpChmod(Tmp + '/shut', &500);
+    Check(WriteText(Tmp + '/shut/out.txt', 'short', Why), 'is written over: ' + Why);
+    Check(TextOf(Tmp + '/shut/out.txt') = 'short', 'with the new text alone');
+    FpChmod(Tmp + '/shut', &700);
+  end;
+{$ENDIF}
 
   E.Free;
   Other.Free;

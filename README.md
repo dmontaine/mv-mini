@@ -27,8 +27,8 @@ mvmini-hello ./other-data       # the same program, embedded: it opens the folde
 MV Mini runs on 64-bit Windows 10 (version 1903 or later) and Windows 11. The installer, `win-mvmini-VERSION-setup.exe`, puts it in a folder you choose, adds the server to the Start menu and, if you like, the programs to `Path`; its uninstaller leaves your databases alone. Or unpack `win-mvmini-VERSION.zip` and run it from its folder. In PowerShell:
 
 ```powershell
-Expand-Archive win-mvmini-0.3.1.zip .
-cd win-mvmini-0.3.1
+Expand-Archive win-mvmini-0.3.2.zip .
+cd win-mvmini-0.3.2
 .\bin\hello.exe .\hello-data                    # embedded: it opens the folder itself
 .\bin\mvmini-server.exe .\data                  # the server, in a window of its own
 ```
@@ -178,7 +178,7 @@ examples/nginx/run-all.sh       # after ./build.sh; needs nginx with the stream 
 
 A database is a folder: `mvmini.lock` (held by the one program that owns the folder), `_catalog.mvf` (files, indexes, dictionaries, limits, sequences), one `NAME.mvf` per file with its `NAME.mvx` (the id map and indexes saved at a clean close, to open fast; it can always be deleted), `_journal.mvj` while a transaction over several files is being stored, and `server.token` when the server made its own. Folders are created with mode 0700 and files with 0600.
 
-Each `.mvf` is an append-only log of CRC-checked entries. A write is one append and a flush (`--no-sync` or `Open(Folder, False)` trades the flush for speed). After a crash what was cut short at the end is cut off; other damage with good entries after it gives `MV_CORRUPT` and leaves the file alone: at open when the whole log is read, or, when the file opens from its `.mvx`, at the first read of the damaged record. Old copies are reclaimed by `Compact`, or automatically once more than half of a file over 1 MB is dead. `Backup` copies a consistent folder while writes go on, and checks every entry it copies. `mvmini-server --check FOLDER` checks a backup, or any folder no program has open.
+Each `.mvf` is an append-only log of CRC-checked entries. A write is one append and a flush (`--no-sync` or `Open(Folder, False)` trades the flush for speed). After a crash what was cut short at the end is cut off; other damage with good entries after it gives `MV_CORRUPT` and leaves the file alone: at open when the whole log is read, or, when the file opens from its `.mvx`, at the first read of the damaged record. A disk that can't be read answers `MV_IO`, and nothing is cut off or removed because of it. A folder that has data files and no `_catalog.mvf` does not open: restore the catalog from a backup. Old copies are reclaimed by `Compact`, or automatically once more than half of a file over 1 MB is dead. `Backup` copies a consistent folder while writes go on, and checks every entry it copies. `mvmini-server --check FOLDER` checks a backup, or any folder no program has open.
 
 Chapter 16 of the book covers storage and operations, chapter 18 lists the limits, and appendix B gives the file formats.
 

@@ -28,7 +28,7 @@ local R = require "mvrec"
 
 local M = {}
 for k, v in pairs(R) do M[k] = v end
-M.CLIENT_VERSION = "0.3.1"     -- the MV Mini release it follows
+M.CLIENT_VERSION = "0.3.2"     -- the MV Mini release it follows
 M.PROTOCOL = 2                 -- the wire protocol it speaks
 M.MIN_PROTOCOL = 1             -- the oldest server protocol it works with
 M.MAX_FRAME = 300 * 1024 * 1024
@@ -821,13 +821,20 @@ function Database:import_dictionary(file, text, replace_all)
         if trimmed ~= "" and sub(trimmed, 1, 1) ~= "#" then
             local nm, num = R.part(ln, "\t", 1), R.part(ln, "\t", 2)
             if not R.is_valid_name(nm) then return fail(M.MV_BAD_NAME, format("line %d: bad field name '%s'", k, nm)) end
-            if not string.find(num, "^%d+$") or tonumber(num) < 1 then
+            -- digits only, 1 to 2147483647: the same in every client
+            if not string.find(num, "^%d+$") or tonumber(num) < 1 or tonumber(num) > 2147483647 then
                 return fail(M.MV_BAD_ARGUMENT, format("line %d: bad field number '%s'", k, num))
             end
             for _, c in ipairs { R.part(ln, "\t", 3), R.part(ln, "\t", 4) } do
                 if not R.is_valid_conversion(c) then
                     return fail(M.MV_BAD_CONVERSION, format("line %d: unknown conversion %s", k, c))
                 end
+            end
+            -- as the engine asks: a line it refused below would leave the dictionary half changed
+            local desc = R.part(ln, "\t", 5)
+            if not R.utf8_valid(desc) or string.find(desc, R.FM, 1, true) or string.find(desc, R.VM, 1, true) then
+                return fail(M.MV_BAD_ARGUMENT,
+                    format("line %d: a description is UTF-8 text with no field or value marks", k))
             end
             todo[#todo + 1] = { k, ln }
         end

@@ -1258,6 +1258,564 @@ begin
   FreeAndNil(RunGroup);
 end;
 
+{ ---- reads, questions about files and cuts that fail: an error is never taken for "not there" }
+
+type
+  TFolder = record                               { a folder's files, kept to be put back }
+    Names, Bytes: array of string;
+  end;
+
+function KeepFolder(const Dir: string): TFolder;
+var
+  R: TSearchRec;
+  N: LongInt;
+begin
+  Result.Names := nil;
+  Result.Bytes := nil;
+  N := 0;
+  if FindFirst(Dir + '/*', faAnyFile, R) = 0 then
+  repeat
+    if (R.Attr and faDirectory) <> 0 then Continue;
+    SetLength(Result.Names, N + 1);
+    SetLength(Result.Bytes, N + 1);
+    Result.Names[N] := R.Name;
+    Result.Bytes[N] := ReadWhole(Dir + '/' + R.Name);
+    Inc(N);
+  until FindNext(R) <> 0;
+  FindClose(R);
+end;
+
+procedure PutFolder(const Dir: string; const F: TFolder);
+var
+  I: LongInt;
+begin
+  RemoveDirAll(Dir);
+  fpMkdir(Dir, &700);
+  for I := 0 to High(F.Names) do PutBytes(Dir + '/' + F.Names[I], F.Bytes[I]);
+end;
+
+{ All a folder holds, as one string: each file's records, dictionary and what its index answers.
+  St: the first status that is not MV_OK (or that a record or a file is not there). }
+function Holds(E: TEngine; out St: LongInt): string;
+var
+  Files, Ids, V, F: string;
+  I, K, S: LongInt;
+
+  procedure Note_(Got: LongInt);
+  begin
+    if (St = MV_OK) and (Got <> MV_OK) and (Got <> MV_NOT_FOUND) then St := Got;
+  end;
+
+begin
+  St := MV_OK;
+  Files := '';
+  Note_(E.ListFiles(Files));
+  Result := Files;
+  for I := 1 to DCount(Files, FM) do
+  begin
+    F := Extract(Files, I);
+    Ids := '';
+    S := E.SelectIds(F, Ids);
+    Note_(S);
+    if S <> MV_OK then Continue;
+    for K := 1 to DCount(Ids, FM) do
+    begin
+      Note_(E.Read(1, F, Extract(Ids, K), V));
+      Result := Result + #10 + F + ' ' + Extract(Ids, K) + '=' + V;
+    end;
+    V := '';
+    Note_(E.ListFields(F, V));
+    Result := Result + #10 + F + ' fields ' + V;
+    if F = 'A' then
+      for K := 0 to 3 do
+      begin
+        V := '';
+        Note_(E.Find(F, 1, 'c' + IntToStr(K), V));
+        Result := Result + #10 + F + ' c' + IntToStr(K) + ': ' + V;
+      end;
+  end;
+end;
+
+type
+  TFault = (ftRead, ftStat);
+
+procedure SetFault(Kind: TFault; N: LongInt);
+begin
+  if Kind = ftRead then FailRead := N else FailStat := N;
+end;
+
+function FaultLeft(Kind: TFault): LongInt;
+begin
+  if Kind = ftRead then Result := FailRead else Result := FailStat;
+  FailRead := 0;
+  FailStat := 0;
+end;
+
+{ Opens the folder Was and reads all of it, with the Nth read (or question about a file) failing,
+  for every N there is.  Whatever that open did, opening it again must find all there is. }
+procedure Sweep(const Dir: string; const Was: TFolder; Want: LongInt; const What: string);
+const
+  KINDS: array[TFault] of string = ('read', 'stat');
+var
+  E: TEngine;
+  Right, Got, W: string;
+  Kind: TFault;
+  N, St, Op, Left, Lost: LongInt;
+begin
+  PutFolder(Dir, Was);
+  E := TEngine.Create;
+  Op := E.Open(Dir);
+  CheckSt(Op, Want, What + ': open ' + E.LastMsg);
+  Right := '';
+  if Op = MV_OK then Right := Holds(E, St);
+  E.Free;
+  for Kind := Low(TFault) to High(TFault) do
+  begin
+    N := 0;
+    Lost := 0;
+    repeat
+      Inc(N);
+      PutFolder(Dir, Was);
+      W := What + ', ' + KINDS[Kind] + ' ' + IntToStr(N) + ' failing: ';
+      E := TEngine.Create;
+      SetFault(Kind, N);
+      Op := E.Open(Dir);
+      St := Op;
+      Got := '';
+      if Op = MV_OK then Got := Holds(E, St);
+      Left := FaultLeft(Kind);
+      if (Op = MV_OK) and (St = MV_OK) then Check(Got = Right, W + 'answers as if nothing had failed');
+      E.Free;                                    { (and saves the .mvx of what it could open) }
+      E := TEngine.Create;
+      Op := E.Open(Dir);
+      Got := '';
+      if Op = MV_OK then Got := Holds(E, St);
+      if (Op <> Want) or (Got <> Right) then
+      begin
+        Inc(Lost);
+        if Lost < 4 then Check(False, W + 'the next open ' + StatusText(Op) + ' has not all there was');
+      end;
+      E.Free;
+    until (Left > 0) or (N > 400);
+    Check(N > 3, What + ': there is a ' + KINDS[Kind] + ' to fail');
+    Check(N <= 400, What + ': every ' + KINDS[Kind] + ' was made to fail');
+    CheckNum(Lost, 0, What + ': opens that lost something');
+  end;
+end;
+
+procedure TestReadFails(const Dir: string);
+var
+  E: TEngine;
+  Was, Bad: TFolder;
+  J, A, B, V, Stamp: string;
+  I, K, AtA, AtB: LongInt;
+begin
+  E := OpenEngine(Dir + '/make');
+  E.CreateFile('A');
+  E.CreateFile('B');
+  E.DefineField('A', 'CODE', 1, '', '', 'the code');
+  E.CreateIndex('A', 1, '');
+  for I := 1 to 12 do
+  begin
+    E.Write(1, 'A', IntToStr(I), 'c' + IntToStr(I mod 4), False);
+    E.Write(1, 'B', IntToStr(I), Rep('b', 300 * I), False);
+  end;
+  E.Close;
+  { changes after the .mvx: a kill, so the indexes saved are brought up to date at the open }
+  A := ReadWhole(Dir + '/make/A.mvx');
+  B := ReadWhole(Dir + '/make/B.mvx');
+  E.Open(Dir + '/make');
+  E.Write(1, 'A', '3', 'c0', False);
+  E.Write(1, 'A', '20', 'c1', False);
+  E.DeleteRecord(1, 'A', '5');
+  E.Write(1, 'B', '2', 'changed', False);
+  E.Close;
+  PutBytes(Dir + '/make/A.mvx', A);
+  PutBytes(Dir + '/make/B.mvx', B);
+  Was := KeepFolder(Dir + '/make');
+  Sweep(Dir + '/sweep', Was, MV_OK, 'after a kill');
+  { a commit over both files of which A's half is stored and B's is not }
+  J := '';
+  E.Open(Dir + '/make');
+  for I := 30 to 32 do
+  begin
+    E.Write(1, 'A', IntToStr(I), 'c' + IntToStr(I mod 4), False);
+    J := J + JPut('A', IntToStr(I), 'c' + IntToStr(I mod 4)) + JPut('B', IntToStr(I), 'of the commit');
+  end;
+  E.Close;
+  PutBytes(Dir + '/make/_journal.mvj', Journal(6, J));
+  Was := KeepFolder(Dir + '/make');
+  Sweep(Dir + '/sweep', Was, MV_OK, 'in a commit');
+  E.Open(Dir + '/sweep');
+  CheckSt(E.Read(1, 'B', '32', V), MV_OK, 'the commit is finished');
+  E.Close;
+  { a journal cut short is no error: removed, and the folder opens }
+  PutFolder(Dir + '/torn', Was);
+  PutBytes(Dir + '/torn/_journal.mvj', Copy(Journal(6, J), 1, 40));
+  CheckIs(Dir + '/torn', 0, 'before it stored anything', 'a journal cut short');
+  CheckSt(E.Open(Dir + '/torn'), MV_OK, 'a journal cut short does not keep the folder shut');
+  Check(not PathExists(Dir + '/torn/_journal.mvj'), 'and is removed');
+  E.Close;
+  { the check tells the three apart }
+  CheckIs(Dir + '/make', 0, 'the next open finishes it', 'a whole journal');
+  DeleteFile(Dir + '/make/_journal.mvj');
+  { a damaged entry, flushed, with good ones after it: refused, and never cut }
+  Was := KeepFolder(Dir + '/make');
+  AtA := -1;
+  AtB := -1;
+  for I := 0 to High(Was.Names) do
+  begin
+    if Was.Names[I] = 'A.mvf' then AtA := I;
+    if Was.Names[I] = '_catalog.mvf' then AtB := I;
+  end;
+  for K := 0 to 1 do
+  begin
+    Bad.Names := Copy(Was.Names);
+    Bad.Bytes := Copy(Was.Bytes);
+    if K = 0 then I := AtB else I := AtA;
+    A := Bad.Bytes[I];
+    A[60] := Chr(Ord(A[60]) xor 1);
+    Bad.Bytes[I] := A;
+    { (A without its .mvx, so that its log is read) }
+    if K = 1 then
+      for I := 0 to High(Bad.Names) do
+        if Bad.Names[I] = 'A.mvx' then Bad.Names[I] := 'A.other';
+    for I := 1 to 400 do
+    begin
+      PutFolder(Dir + '/bad', Bad);
+      FailRead := I;
+      if E.Open(Dir + '/bad') = MV_OK then E.Read(1, 'A', '1', V);
+      E.Close;
+      AtB := FailRead;
+      FailRead := 0;
+      if K = 0 then J := '_catalog.mvf' else J := 'A.mvf';
+      if ReadWhole(Dir + '/bad/' + J) <> A then
+      begin
+        Check(False, 'a damaged ' + J + ' was cut when read ' + IntToStr(I) + ' failed');
+        Break;
+      end;
+      if AtB > 0 then Break;
+    end;
+    Check((I > 3) and (I < 400), 'every read of a damaged file was made to fail');
+  end;
+  { the catalog's records: a change to one that cannot be read is refused, and loses nothing }
+  PutFolder(Dir + '/cat', Was);
+  E.Open(Dir + '/cat');
+  E.Read(1, 'A', '1', V);
+  FailRead := 1;
+  CheckSt(E.DefineField('A', 'OTHER', 2, '', '', ''), MV_IO, 'a field defined when the catalog cannot be read');
+  FailRead := 1;
+  CheckSt(E.CreateIndex('A', 2, ''), MV_IO, 'an index made then');
+  FailRead := 1;
+  CheckSt(E.SetLimits('A', 0, 100), MV_IO, 'limits set then');
+  E.NextSeq('S', V);
+  FailRead := 1;
+  CheckSt(E.NextSeq('S', V), MV_IO, 'a sequence asked then');
+  CheckSt(E.NextSeq('S', V), MV_OK, 'and after');
+  Check(V = '2', 'goes on: ' + V);
+  { an index that cannot be built leaves nothing }
+  FailRead := 3;
+  CheckSt(E.CreateIndex('A', 2, ''), MV_IO, 'an index over a record that cannot be read');
+  FailRead := 0;
+  CheckSt(E.DeleteIndex('A', 2), MV_NO_INDEX, 'is not there');
+  E.ListFields('A', V);
+  Check(V = 'CODE', 'the dictionary is as it was: ' + V);
+  CheckSt(E.Find('A', 1, 'c1', V), MV_OK, 'and the index');
+  { a record that cannot be read is not "no record" }
+  FailRead := 1;
+  CheckSt(E.WriteIf(1, 'A', '1', 'over it', '0'), MV_IO, 'a write for a new record');
+  FailRead := 2;
+  Check(E.ReadStamp(1, 'A', '1', V, Stamp) = MV_IO, 'a stamp that cannot be made');
+  Check(Stamp <> '0', 'is not the one of no record');
+  FailRead := 0;
+  CheckSt(E.Read(1, 'A', '1', V), MV_OK, 'the record');
+  Check(V = 'c1', 'is as it was');
+  E.Free;
+end;
+
+{ A flush that fails: what was refused does not come back, whoever's flush it was }
+procedure TestRefused(const Dir: string);
+var
+  E: TEngine;
+  S: TMvStore;
+  V, M, Big: string;
+  T, UpTo: Int64;
+  I: LongInt;
+  Fd: cint;
+  Group: TSyncGroup;
+begin
+  { session 1's write waits for its flush; session 2's commit over two files flushes the same file
+    in place, and that fails }
+  E := OpenEngine(Dir + '/two');
+  E.CreateFile('A');
+  E.CreateFile('B');
+  E.Write(1, 'A', '1', 'old', False);
+  E.Write(1, 'B', '1', 'old', False);
+  E.GroupCommit := True;
+  E.Write(1, 'A', '1', 'refused', False);
+  T := E.DurableTicket;
+  E.BeginTxn(2);
+  E.Write(2, 'A', '2', 'new', False);
+  E.Write(2, 'B', '2', 'new', False);
+  FailFlush := 3;
+  CheckSt(E.CommitTxn(2), MV_IO, 'a commit whose third flush, of A, fails');
+  CheckNum(FailFlush, 0, 'it was made');
+  CheckSt(E.WaitDurable(T, M), MV_IO, 'the write before it is refused too');
+  E.Close;
+  E.GroupCommit := False;
+  CheckSt(E.Open(Dir + '/two'), MV_OK, 'open again');
+  E.Read(1, 'A', '1', V);
+  Check(V = 'old', 'the refused write does not come back: ' + V);
+  CheckSt(E.Read(1, 'A', '2', V), MV_OK, 'the commit is finished from its journal');
+  CheckSt(E.Read(1, 'B', '2', V), MV_OK, 'in both files');
+  E.Free;
+  { one round of flushes over two files of which one fails: everybody who waits is refused, and
+    nothing of what they wrote comes back, in the other file either }
+  for I := 1 to 2 do
+  begin
+    E := OpenEngine(Dir + '/round' + IntToStr(I));
+    E.CreateFile('A');
+    E.CreateFile('B');
+    E.Write(1, 'A', '1', 'old', False);
+    E.Write(1, 'B', '1', 'old', False);
+    E.GroupCommit := True;
+    E.BeginTxn(1);
+    E.Write(1, 'B', '1', 'refused', False);
+    E.Write(1, 'B', '2', 'refused', False);
+    CheckSt(E.CommitTxn(1), MV_OK, 'a commit that waits for its flush');
+    T := E.DurableTicket;
+    E.Write(2, 'A', '1', 'refused', False);
+    FailFlush := I;
+    CheckSt(E.WaitDurable(T, M), MV_IO, 'its round fails at flush ' + IntToStr(I));
+    CheckNum(FailFlush, 0, 'it was made');
+    CheckSt(E.WaitDurable(E.DurableTicket, M), MV_IO, 'for the other too');
+    E.Close;
+    E.GroupCommit := False;
+    E.Open(Dir + '/round' + IntToStr(I));
+    E.Read(1, 'A', '1', V);
+    Check(V = 'old', 'the write to A does not come back: ' + V);
+    E.Read(1, 'B', '1', V);
+    Check(V = 'old', 'nor the commit to B: ' + V);
+    CheckSt(E.Read(1, 'B', '2', V), MV_NOT_FOUND, 'nor its other record');
+    E.Free;
+  end;
+  { the log cut back while the leader's own flush of it ran: that flush proves nothing }
+  S := TMvStore.Create;
+  S.Open(Dir + '/race.mvf');
+  Group := TSyncGroup.Create;
+  S.Group := Group;
+  S.Put('1', 'waits');
+  Check(S.FlushJob(Fd, UpTo), 'the leader takes its job');
+  Check(SyncDataFd(Fd, M), 'and its flush succeeds');
+  FpClose(Fd);
+  FailFlush := 1;
+  CheckSt(S.SyncNow, MV_IO, 'after one in place failed');
+  Check(S.CutBelow(UpTo), 'so what it flushed is not there');
+  S.FlushDone(UpTo);
+  Check(S.DurableEnd < UpTo, 'and is not called stored');
+  S.Close;
+  S.Group := nil;
+  S.Open(Dir + '/race.mvf');
+  CheckSt(S.Get('1', V), MV_NOT_FOUND, 'as the next open finds');
+  S.Free;
+  Group.Free;
+  { the flush a compaction makes of the writes that wait }
+  E := OpenEngine(Dir + '/compact');
+  E.CreateFile('A');
+  Big := Rep('x', 300000);
+  for I := 1 to 3 do E.Write(1, 'A', '1', Big + IntToStr(I), False);
+  E.Write(1, 'A', '2', 'old', False);
+  E.GroupCommit := True;
+  { the next write makes a compaction due: its new file is flushed first, then what waits }
+  FailFlush := 2;
+  I := 0;
+  while (FailFlush = 2) and (I < 5) do
+  begin
+    Inc(I);
+    E.Write(1, 'A', '2', 'refused' + IntToStr(I), False);
+    E.Write(1, 'A', '1', Big + 'refused' + IntToStr(I), False);
+  end;
+  CheckNum(FailFlush, 0, 'a compaction tried to flush what waits');
+  CheckSt(E.WaitDurable(E.DurableTicket, M), MV_IO, 'its writes are refused');
+  E.Close;
+  E.GroupCommit := False;
+  CheckSt(E.Open(Dir + '/compact'), MV_OK, 'open after it');
+  E.Read(1, 'A', '2', V);
+  Check(V = 'old', 'and do not come back: ' + V);
+  E.Read(1, 'A', '1', V);
+  Check(V = Big + '3', 'nor the other');
+  E.Free;
+  { writes acknowledged without a flush stay when a later one is refused }
+  E := OpenEngine(Dir + '/nosync', False);
+  E.CreateFile('A');
+  E.Write(1, 'A', '1', 'not flushed', False);
+  E.SetFileSync('A', MV_SYNC_ON);
+  FailFlush := 1;
+  CheckSt(E.Write(1, 'A', '2', 'refused', False), MV_IO, 'a write whose flush fails');
+  E.Close;
+  E.Open(Dir + '/nosync');
+  CheckSt(E.Read(1, 'A', '1', V), MV_OK, 'the one acknowledged before it stays');
+  CheckSt(E.Read(1, 'A', '2', V), MV_NOT_FOUND, 'it does not');
+  E.Free;
+  { the cut fails too: it cannot be promised, and is said }
+  S := TMvStore.Create;
+  S.Open(Dir + '/cut.mvf');
+  S.Put('1', 'old');
+  FailFlush := 1;
+  FailCut := -1;
+  CheckSt(S.Put('1', 'new'), MV_IO, 'a flush and a cut that fail');
+  Check(Pos('may be there when it is opened again', S.LastMsg) > 0, 'say so: ' + S.LastMsg);
+  CheckSt(S.Put('2', 'x'), MV_IO, 'and nothing more is written');
+  S.Close;
+  FailCut := 0;
+  { a cut the open needs and cannot make: the file stays as it is }
+  PutBytes(Dir + '/open.mvf', ReadWhole(Dir + '/cut.mvf') + 'half of an entry');
+  V := ReadWhole(Dir + '/open.mvf');
+  FailCut := 1;
+  CheckSt(S.Open(Dir + '/open.mvf'), MV_IO, 'an open that cannot cut');
+  Check(ReadWhole(Dir + '/open.mvf') = V, 'changes nothing');
+  CheckSt(S.Open(Dir + '/open.mvf'), MV_OK, 'and then it can');
+  Check(Pos('cut short', S.CutNote) > 0, 'and tells what it cut: ' + S.CutNote);
+  S.Free;
+  { a commit refused because its journal could not be written: the journal is taken away again, or
+    the engine stops }
+  E := OpenEngine(Dir + '/journal');
+  E.CreateFile('A');
+  E.CreateFile('B');
+  for I := 1 to 3 do
+  begin
+    E.BeginTxn(1);
+    E.Write(1, 'A', IntToStr(I), 'x', False);
+    E.Write(1, 'B', IntToStr(I), 'x', False);
+    if I = 3 then FailFlush := -1 else FailFlush := I;
+    CheckSt(E.CommitTxn(1), MV_IO, 'a commit whose journal cannot be flushed');
+    FailFlush := 0;
+    Check(not PathExists(Dir + '/journal/_journal.mvj'), 'leaves no journal');
+    Check(E.Failed = (I = 3), 'and the engine stops only when the folder cannot be flushed either');
+  end;
+  E.Close;
+  E.Open(Dir + '/journal');
+  CheckSt(E.Read(1, 'A', '3', V), MV_NOT_FOUND, 'nothing of it is there');
+  E.Free;
+end;
+
+{ A folder whose catalog is gone is no empty database, and no data file is ever thrown away }
+procedure TestNoCatalog(const Dir: string);
+var
+  E: TEngine;
+  C, A, V, Was: string;
+begin
+  E := OpenEngine(Dir + '/db');
+  E.CreateFile('A');
+  E.Write(1, 'A', '1', 'precious', False);
+  E.Close;
+  C := ReadWhole(Dir + '/db/_catalog.mvf');
+  A := ReadWhole(Dir + '/db/A.mvf');
+  DeleteFile(Dir + '/db/_catalog.mvf');
+  CheckIs(Dir + '/db', 1, 'A.mvf', 'a folder without its catalog');
+  Was := FolderBytes(Dir + '/db');
+  CheckSt(E.Open(Dir + '/db'), MV_CORRUPT, 'does not open');
+  Check(Pos('restore the catalog', E.LastMsg) > 0, 'says why: ' + E.LastMsg);
+  Check(FolderBytes(Dir + '/db') = Was, 'and nothing is changed');
+  PutBytes(Dir + '/db/_catalog.mvf', '');
+  CheckSt(E.Open(Dir + '/db'), MV_CORRUPT, 'nor with an empty one');
+  Check(ReadWhole(Dir + '/db/A.mvf') = A, 'A is as it was');
+  PutBytes(Dir + '/db/_catalog.mvf', C);
+  CheckSt(E.Open(Dir + '/db'), MV_OK, 'with its catalog back it opens');
+  CheckSt(E.Read(1, 'A', '1', V), MV_OK, 'and has its record');
+  { a data file the catalog does not know }
+  PutBytes(Dir + '/db/B.mvf', A);
+  PutBytes(Dir + '/db/C.mvf', '');
+  Noted := '';
+  E.OnNote := @TakeNote;
+  CheckSt(E.CreateFile('B'), MV_OK, 'a file made where a data file is');
+  Check(ReadWhole(Dir + '/db/B.mvf.kept') = A, 'which is kept');
+  Check(Pos('B.mvf.kept', Noted) > 0, 'and told: ' + Noted);
+  CheckSt(E.Read(1, 'B', '1', V), MV_NOT_FOUND, 'the new one is empty');
+  E.Write(1, 'B', '2', 'x', False);
+  CheckSt(E.DeleteFile('B'), MV_OK, 'deleted');
+  PutBytes(Dir + '/db/B.mvf', C);
+  CheckSt(E.CreateFile('B'), MV_OK, 'and again');
+  Check(ReadWhole(Dir + '/db/B.mvf.kept2') = C, 'the second is kept too');
+  Check(ReadWhole(Dir + '/db/B.mvf.kept') = A, 'beside the first');
+  Noted := '';
+  CheckSt(E.CreateFile('C'), MV_OK, 'over an empty one');
+  Check(not PathExists(Dir + '/db/C.mvf.kept') and (Noted = ''), 'there is nothing to keep');
+  E.Close;
+  { a new folder, and one where only the first open was cut short }
+  CheckSt(E.Open(Dir + '/new'), MV_OK, 'a new folder opens');
+  E.Close;
+  fpMkdir(Dir + '/begun', &700);
+  PutBytes(Dir + '/begun/_catalog.mvf', '');
+  CheckSt(E.Open(Dir + '/begun'), MV_OK, 'and one with an empty catalog and no data');
+  E.Free;
+end;
+
+{ A backup in which anything could not be read is no backup }
+procedure TestBackupFails(const Dir: string);
+var
+  E: TEngine;
+  Plan, Other: TBackupPlan;
+  Was: TFolder;
+  Right, Got, M: string;
+  Kind: TFault;
+  I, N, St, Left, S: LongInt;
+begin
+  E := OpenEngine(Dir + '/db');
+  E.CreateFile('A');
+  E.CreateFile('B');
+  for I := 1 to 20 do E.Write(1, 'A', IntToStr(I), 'c1', False);
+  for I := 1 to 20 do E.Write(1, 'B', IntToStr(I), 'b', False);
+  Right := Holds(E, St);
+  E.Close;
+  { B ends in a write cut short, so the copy has to judge it }
+  DeleteFile(Dir + '/db/B.mvx');
+  M := ReadWhole(Dir + '/db/B.mvf');
+  while M[Length(M)] = #0 do SetLength(M, Length(M) - 1);
+  PutBytes(Dir + '/db/B.mvf', M + 'MVR1'#1 + Rep('h', 200));
+  Was := KeepFolder(Dir + '/db');
+  for Kind := Low(TFault) to High(TFault) do
+  begin
+    N := 0;
+    repeat
+      Inc(N);
+      PutFolder(Dir + '/db', Was);
+      E.Open(Dir + '/db');
+      SetFault(Kind, N);
+      S := E.Backup(Dir + '/bk');
+      Left := FaultLeft(Kind);
+      E.Close;
+      if S = MV_OK then
+      begin
+        CheckIs(Dir + '/bk', 0, 'every file is as', 'a backup that says it was made');
+        E.Open(Dir + '/bk');
+        Got := Holds(E, St);
+        Check(Got = Right, 'holds everything');
+        E.Close;
+        RemoveDirAll(Dir + '/bk');
+      end
+      else
+        Check(not PathExists(Dir + '/bk') and not PathExists(Dir + '/bk.partial'), 'one that failed leaves nothing');
+      if Left = 0 then CheckSt(S, MV_IO, 'a backup with fault ' + IntToStr(N));
+    until (Left > 0) or (N > 200);
+    Check((N > 2) and (N < 200), 'each was made to fail');
+  end;
+  { two backups to one place at once: the second does not touch the first's folder }
+  E.Open(Dir + '/db');
+  Plan := TBackupPlan.Create;
+  Other := TBackupPlan.Create;
+  CheckSt(E.BackupBegin(Dir + '/same', Plan), MV_OK, 'a backup begun');
+  CheckSt(E.BackupBegin(Dir + '/same', Other), MV_OK, 'and another to the same folder');
+  fpMkdir(Dir + '/same.partial', &700);
+  PutBytes(Dir + '/same.partial/theirs', 'x');
+  M := '';
+  CheckSt(BackupCopy(Other, M), MV_FILE_EXISTS, 'the second finds the first''s folder');
+  Check(PathExists(Dir + '/same.partial/theirs'), 'and leaves it');
+  Plan.Free;
+  Other.Free;
+  E.Free;
+end;
+
 { ---------------------------------------------------------------- main }
 
 var
@@ -1289,6 +1847,14 @@ begin
     TestFlushCount(Tmp + '/count');
     fpMkdir(Tmp + '/fail', &700);
     TestFlushFails(Tmp + '/fail');
+    fpMkdir(Tmp + '/reads', &700);
+    TestReadFails(Tmp + '/reads');
+    fpMkdir(Tmp + '/refused', &700);
+    TestRefused(Tmp + '/refused');
+    fpMkdir(Tmp + '/nocat', &700);
+    TestNoCatalog(Tmp + '/nocat');
+    fpMkdir(Tmp + '/backups', &700);
+    TestBackupFails(Tmp + '/backups');
     fpMkdir(Tmp + '/model', &700);
     RunGroup := TSyncGroup.Create;
     N := StrToIntDef(ParamStr(1), 12);           { (more seeds: storetest 500) }

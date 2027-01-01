@@ -46,6 +46,7 @@ if command -v lazbuild >/dev/null; then
         && echo "built: mvbrowser (Lazarus)" \
         || { echo "build.sh: the Lazarus browser did not build; see bin/lazbuild.log" >&2; exit 1; }
 else
+    rm -f "$out/mvbrowser"                       # one from an earlier build would go into a release
     echo "(mvbrowser skipped: no lazbuild)"
 fi
 if [ "${1:-}" = "test" ]; then
