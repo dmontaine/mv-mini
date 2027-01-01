@@ -65,6 +65,10 @@ function Serve(const Folder: string; const Host: string; Port: LongInt; const To
 var
   { GROUP COMMIT (see mvengine.pas) for the engines Serve opens: set it before Serve }
   ServeGroupCommit: Boolean = False;
+  { with it, ms: answers do not wait for the flush, which is begun within this time (A FLUSH
+    WITHIN N MS in mvengine.pas: a power cut can lose the last moment's acknowledged writes); 0:
+    they wait }
+  ServeFlushWithin: LongInt = 0;
 
 { Stops every Serve running in this process, as Ctrl-C does. }
 procedure StopServe;
@@ -245,6 +249,12 @@ begin
   finally
     LeaveCriticalSection(SayLock);
   end;
+end;
+
+{ TEngine.OnNote }
+procedure NoteCut(const S: string);
+begin
+  Say('mvmini-server: ' + S);
 end;
 
 procedure StopServe;
@@ -1172,6 +1182,62 @@ end;
 
 { ---------------------------------------------------------------- Serve }
 
+type
+  { flushes what is written, every Every ms, until it is stopped (ServeFlushWithin) }
+  TFlusher = class(TThread)
+  public
+    E: TEngine;
+    Every: LongInt;
+    Wake: PRTLEvent;
+    constructor Create(AE: TEngine; AEvery: LongInt);
+    destructor Destroy; override;
+    procedure Execute; override;
+    procedure Finish;                              { stops it and waits until it has }
+  end;
+
+constructor TFlusher.Create(AE: TEngine; AEvery: LongInt);
+begin
+  E := AE;
+  Every := AEvery;
+  Wake := RTLEventCreate;
+  inherited Create(False);
+end;
+
+destructor TFlusher.Destroy;
+begin
+  inherited Destroy;
+  RTLEventDestroy(Wake);
+end;
+
+procedure TFlusher.Execute;
+var
+  M: string;
+  T, Now_: QWord;
+begin
+  T := GetTickCount64;
+  while not Terminated do
+  begin
+    { from the start of the last flush, so a slow one does not add to the time }
+    Now_ := GetTickCount64;
+    if Now_ < T + Every then RTLEventWaitFor(Wake, T + Every - Now_);
+    if Terminated then Exit;
+    T := GetTickCount64;
+    M := '';
+    if E.FlushAll(M) <> MV_OK then
+    begin
+      Say('mvmini-server: ' + M + '; writes answered in the last ' + IntToStr(Every) + ' ms may be lost');
+      Exit;                                        { (the engine has stopped) }
+    end;
+  end;
+end;
+
+procedure TFlusher.Finish;
+begin
+  Terminate;
+  RTLEventSetEvent(Wake);
+  WaitFor;
+end;
+
 function Serve(const Folder: string; const Host: string; Port: LongInt; const Token: string;
                SyncWrites: Boolean; var ErrMsg: string; const AdminToken: string;
                const BackupRoot: string; const AllowPeers: string;
@@ -1191,7 +1257,9 @@ var
   GiveUp: QWord;
   Err: LongInt;
   Starved: Boolean;
+  Flusher: TFlusher;
 begin
+  Flusher := nil;
   UnixSock := LowerCase(Copy(Host, 1, 5)) = 'unix:';
 {$IFDEF WINDOWS}
   if UnixSock then
@@ -1254,6 +1322,8 @@ begin
     E := TEngine.Create;
     E.SyncWrites := SyncWrites;
     E.GroupCommit := ServeGroupCommit;
+    if ServeGroupCommit and SyncWrites then E.FlushWithin := ServeFlushWithin;
+    E.OnNote := @NoteCut;
     St := E.Open(Folder);
     if St <> MV_OK then
     begin
@@ -1303,6 +1373,12 @@ begin
             '(--tls-cert and --tls-key), an SSH tunnel or a VPN.');
       if not AnyAdmin then Say('mvmini-server: note: no admin token, so every client may back up, delete files and change the audit');
       if Length(BackupRoot) = 0 then Say('mvmini-server: note: no backup folder, so a client''s Backup may write anywhere this server can');
+    end;
+    if E.FlushWithin > 0 then
+    begin
+      Say('mvmini-server: note: answers do not wait for the disk (--flush-within ' + IntToStr(E.FlushWithin) +
+          '): a power cut can lose the last moment''s acknowledged writes');
+      Flusher := TFlusher.Create(E, E.FlushWithin);
     end;
     if Control <> nil then InterLockedCompareExchange(Control^, 1, 0);
 
@@ -1407,6 +1483,8 @@ begin
     for J := 0 to Conns.Count - 1 do fpShutdown(TConn(Conns[J]).Fd, SHUT_RDWR);
     WakeWaiters(E);                       { those waiting for a lock see the stop now }
     LeaveCriticalSection(E.Mutex);
+    if Flusher <> nil then Flusher.Finish;         { E.Close makes the last flush }
+    FreeAndNil(Flusher);
     GiveUp := GetTickCount64 + 30000;
     repeat
       EnterCriticalSection(E.Mutex);

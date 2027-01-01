@@ -30,7 +30,7 @@ git archive "$tree" mvmini libmvmini server extensions examples programs tests l
 mkdir -p "$dst/bin"
 # the programs build.sh made, by name: not its units, logs or anything left from earlier builds
 progs="mvmini-server custom-server libmvmini.so bench contacts counter dates dump example-client hello library
-       marks mvbank mvcsv mvdict embedded selftest test_mvmini"
+       marks mvbank mvcsv mvdict embedded selftest storetest modeltest browsertest test_mvmini"
 for p in $progs; do
     [ -x "bin/$p" ] || { echo "make-release.sh: no bin/$p: run ./build.sh first" >&2; exit 1; }
     cp "bin/$p" "$dst/bin/"

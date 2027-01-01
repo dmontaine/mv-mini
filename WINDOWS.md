@@ -26,7 +26,7 @@ book, `book/Using-MV-Mini.pdf`. This file is about building from source.
 .\build.ps1 test
 ```
 
-builds, then runs `selftest`, `test_mvmini`, the library's C test (when MSYS2's gcc is installed) and the Python client's tests
+builds, then runs `selftest`, `storetest`, `modeltest`, `browsertest`, `test_mvmini`, the library's C test (when MSYS2's gcc is installed) and the Python client's tests
 (when Python runs).
 
 ## The installer

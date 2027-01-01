@@ -97,7 +97,7 @@ foreach ($f in @(Get-ChildItem "$here\programs\*.pas") + @(Get-ChildItem "$here\
     Build ($f.BaseName + ".exe") $f.FullName @("-Fu$here\extensions")
 }
 foreach ($f in Get-ChildItem "$here\tests\*.pas") {
-    Build ($f.BaseName + ".exe") $f.FullName @("-Fu$here\extensions")
+    Build ($f.BaseName + ".exe") $f.FullName @("-Fu$here\extensions", "-Fu$here\lazarus\mvbrowser")
 }
 Write-Host ("built: " + ($script:built -join ' '))
 
@@ -171,7 +171,7 @@ if ($Action -eq 'release') {
                'book/book.src.html', 'book/assemble.py', 'book/make-book.sh', 'book/library-session.txt',
                'book/people.csv', 'book/mvbrowser.png', 'book/Using-MV-Mini.pdf')
     $programs = @('mvmini-server', 'custom-server', 'bench', 'contacts', 'counter', 'dates', 'dump', 'example-client',
-                  'hello', 'library', 'marks', 'mvbank', 'mvcsv', 'mvdict', 'mvtoken', 'embedded', 'selftest', 'test_mvmini',
+                  'hello', 'library', 'marks', 'mvbank', 'mvcsv', 'mvdict', 'mvtoken', 'embedded', 'selftest', 'storetest', 'modeltest', 'browsertest', 'test_mvmini',
                   'mvbrowser') | ForEach-Object { "$_.exe" }
     $dlls = @('libmvmini.dll', 'libcrypto-3-x64.dll', 'libssl-3-x64.dll', 'lua54.dll', 'LICENSE-OpenSSL.txt', 'LICENSE-Lua.txt')
     foreach ($f in $programs + $dlls) { if (-not (Test-Path "$out\$f")) { throw "build.ps1: no bin\$f (run .\build-dlls.ps1 for the DLLs)" } }

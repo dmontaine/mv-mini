@@ -1,10 +1,13 @@
 object BrowserForm: TBrowserForm
   Left = 200
-  Height = 560
+  Height = 680
   Top = 120
-  Width = 960
+  Width = 1100
   Caption = 'MV Mini browser'
+  KeyPreview = True
+  OnCloseQuery = FormCloseQuery
   OnCreate = FormCreate
   OnDestroy = FormDestroy
+  OnKeyDown = FormKeyDown
   Position = poScreenCenter
 end

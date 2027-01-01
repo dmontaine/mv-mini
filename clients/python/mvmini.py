@@ -57,7 +57,7 @@ __all__ = [
     "PROTOCOL", "MIN_PROTOCOL", "CLIENT_VERSION",
 ]
 
-CLIENT_VERSION = "0.3.0.1"        # the MV Mini release this client follows
+CLIENT_VERSION = "0.3.1"        # the MV Mini release this client follows
 PROTOCOL = 2                    # the wire protocol it speaks
 MIN_PROTOCOL = 1                # the oldest server protocol it works with
 MAX_FRAME = 300 * 1024 * 1024   # the largest frame either side sends

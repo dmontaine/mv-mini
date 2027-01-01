@@ -4,7 +4,7 @@
       mvmini-server FOLDER [--host 127.0.0.1 | --host unix:/PATH] [--port 7171] [--token-file FILE]
                     [--admin-token-file FILE] [--tokens-file FILE] [--backup-dir DIR]
                     [--allow-uid N,..] [--allow-gid N,..] [--tls-cert FILE --tls-key FILE]
-                    [--no-sync] [--lua-dir DIR [--lua-path DIRS] [--lua-max-steps N] [--lua-max-mb N]]
+                    [--flush-within MS] [--no-sync] [--lua-dir DIR [--lua-path DIRS] [--lua-max-steps N] [--lua-max-mb N]]
 
   --admin-token-file: a second token, the only one that may DeleteFile, SetFileSync, SetLimits,
   Backup and SetAudit.  --tokens-file: instead of those two, one token per application, a line
@@ -25,6 +25,15 @@
   or the source tree's bin).  A command
   may run --lua-max-steps Lua instructions (default 100000000) and a session's Lua may use
   --lua-max-mb MB (default 64).
+  --flush-within MS: writes are answered before they are on the disk, and flushed within MS
+  milliseconds.  Much faster for one client writing record by record; a power cut or a system
+  crash CAN LOSE THE LAST MOMENT'S ACKNOWLEDGED WRITES, though each file still opens whole,
+  as it was a moment before.  Killing the server loses nothing.  Commits over several files, and
+  files set to MV_SYNC_ON, are still on the disk before they are answered.
+  --check FOLDER: reads every entry of every file of a folder no program has open (a backup, for
+  one), checks it, changes nothing, and says what it found; it serves nothing.  Exit status 0:
+  all whole; 1: something is damaged or missing; 2: it could not be checked; 3: nothing damaged,
+  but a file's end was cut short (a crash, or an incomplete copy).
   --version: the release, the build and the protocols it speaks. }
 program mvmini_server;
 
@@ -35,7 +44,7 @@ uses
   { cmem: the C library's malloc, whose threads share their heaps -- FPC's own heap gives each
     thread pages of its own, about 110 KB of memory per idle connection }
   {$IFDEF UNIX}cmem, cthreads, {$ENDIF}SysUtils, {$IFDEF UNIX}BaseUnix{$ELSE}MvOs{$ENDIF},
-  MvMini, MvEngine, MvProto, MvExt, MvServe, MvLua{$IFDEF WINDOWS}, MvSaved{$ENDIF};
+  MvMini, MvEngine, MvProto, MvExt, MvServe, MvCheck, MvLua{$IFDEF WINDOWS}, MvSaved{$ENDIF};
 
 procedure Usage;
 begin
@@ -49,8 +58,15 @@ begin
   WriteLn('                    [--admin-token-file FILE] [--tokens-file FILE] [--backup-dir DIR]');
   WriteLn('                    [--allow-uid N,..] [--allow-gid N,..] [--tls-cert FILE --tls-key FILE]');
 {$ENDIF}
-  WriteLn('                    [--no-sync] [--lua-dir DIR [--lua-path DIRS] [--lua-max-steps N] [--lua-max-mb N]]');
+  WriteLn('                    [--flush-within MS] [--no-sync] [--lua-dir DIR [--lua-path DIRS] [--lua-max-steps N] [--lua-max-mb N]]');
+  WriteLn('       mvmini-server --check FOLDER      (reads every entry of every file, changes nothing)');
   Halt(2);
+end;
+
+{ --check }
+procedure Tell(const S: string);
+begin
+  WriteLn(S);
 end;
 
 procedure Fail(const Msg: string; Code: LongInt = 1);
@@ -250,7 +266,7 @@ var
   TlsCert, TlsKey, LuaDir, LuaPath, Cmds, A, Kind, Lst, One, Tf, Nt, EnvTok, ErrMsg, Why, TT: string;
   LuaSteps: Int64;
   LuaMB, Port, I, C, St: LongInt;
-  SyncWrites: Boolean;
+  SyncWrites, CheckOnly: Boolean;
   Md: LongWord;
   Fd: cint;
   W: TSsize;
@@ -278,6 +294,7 @@ begin
   LuaMB := 64;
   Port := 7171;
   SyncWrites := True;
+  CheckOnly := False;
   I := 1;
   while Length(ParamStr(I)) > 0 do
   begin
@@ -308,6 +325,15 @@ begin
     else if A = '--tls-cert' then begin Inc(I); TlsCert := ParamStr(I); end
     else if A = '--tls-key' then begin Inc(I); TlsKey := ParamStr(I); end
     else if A = '--no-sync' then SyncWrites := False
+    else if A = '--flush-within' then
+    begin
+      Inc(I);
+      if not IsPlainNumber(ParamStr(I)) or (Length(ParamStr(I)) > 5) or (ValInt(ParamStr(I)) < 1) or
+         (ValInt(ParamStr(I)) > 60000) then
+        Fail('--flush-within takes 1 to 60000 milliseconds', 2);
+      ServeFlushWithin := ValInt(ParamStr(I));
+    end
+    else if A = '--check' then CheckOnly := True
     else if A = '--lua-dir' then begin Inc(I); LuaDir := ParamStr(I); end
     else if A = '--lua-path' then begin Inc(I); LuaPath := ParamStr(I); end
     else if A = '--lua-max-steps' then begin Inc(I); LuaSteps := ValLng(ParamStr(I)); end
@@ -327,6 +353,8 @@ begin
     Inc(I);
   end;
   if Length(Folder) = 0 then Usage;
+  if (ServeFlushWithin > 0) and not SyncWrites then Fail('--flush-within and --no-sync: give one of them', 2);
+  if CheckOnly then Halt(CheckFolder(Folder, @Tell));
 
   if Length(TlsKey) > 0 then
     { the key proves the server is this server: like a token, it is its owner's alone }

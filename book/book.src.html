@@ -592,9 +592,11 @@ N := Db.FieldNo('BOOKS', 'title');                    { 1: names match in any ca
 <p><code>mvmini-server</code> owns one database folder and serves it to any number of clients over TCP or a Unix socket.</p>
 <pre class="code">mvmini-server FOLDER [--host 127.0.0.1 | --host unix:/PATH] [--port 7171] [--token-file FILE]
               [--admin-token-file FILE] [--tokens-file FILE] [--backup-dir DIR]
-              [--allow-uid N,..] [--allow-gid N,..] [--tls-cert FILE --tls-key FILE] [--no-sync]
-              [--lua-dir DIR [--lua-path DIRS] [--lua-max-steps N] [--lua-max-mb N]]</pre>
-<p>It prints a line when it starts and when it stops, and one for each connection it refuses or a session that ends because of an error. <code>--version</code> says which version it is. The Lua options are in chapter 13.</p>
+              [--allow-uid N,..] [--allow-gid N,..] [--tls-cert FILE --tls-key FILE]
+              [--flush-within MS | --no-sync]
+              [--lua-dir DIR [--lua-path DIRS] [--lua-max-steps N] [--lua-max-mb N]]
+mvmini-server --check FOLDER</pre>
+<p>It prints a line when it starts and when it stops, and one for each connection it refuses or a session that ends because of an error. <code>--version</code> says which version it is. The Lua options are in chapter 13, <code>--flush-within</code>, <code>--no-sync</code> and <code>--check</code> in chapter 16.</p>
 
 <h2>The token</h2>
 <p>Every connection must first present the service's token. The server compares tokens in constant time. A wrong token is answered with <code>MV_DENIED</code> only after a second, which makes guessing slow, and the connection is closed.</p>
@@ -617,7 +619,7 @@ N := Db.FieldNo('BOOKS', 'title');                    { 1: names match in any ca
 <li>Each connection is a session with its own locks, transaction and watches, served by its own thread. All of them go when the connection does.</li>
 <li>Calls are atomic. The engine runs one command at a time, so each call sees and leaves the database whole.</li>
 <li>Lock waits happen without holding the engine, so a waiting client doesn't slow anyone else (chapter 6).</li>
-<li>Synced writes share their flushes. A session's write is acknowledged only once it is on the disk, but the flush is made after the engine has been let go, and one flush covers every write that is waiting for it. Many sessions writing at once therefore cost one flush per round, not one each, and readers never wait behind a flush.</li>
+<li>Synced writes share their flushes. A session's write is acknowledged only once it is on the disk, but the flush is made after the engine has been let go, and one flush covers every write that is waiting for it (<code>--flush-within</code> changes this: chapter 16). Many sessions writing at once therefore cost one flush per round, not one each, and readers never wait behind a flush.</li>
 <li>An error ends one session, never the server. If a session's work fails inside the server (for example, a request too large for the memory left), the server prints one line and ends that session as if its client had disconnected, releasing its locks. Every other session goes on.</li>
 <li>A <code>TMvDatabase</code> belongs to one thread at a time. A program with several threads gives each its own <code>TMvDatabase</code> and connection, as <code>mvbank</code> does.</li>
 <li>An embedded program gets the same from sessions. <code>S.OpenSession(Db)</code> makes the <code>TMvEmbeddedDb</code> <code>S</code> another session on <code>Db</code>'s open database, with its own locks, transaction and watches, as a second connection is to the service. Give each thread its own. The database closes when its last session does. On a connected <code>TMvDatabase</code> it answers <code>MV_BAD_ARGUMENT</code>: connect again instead.</li>
@@ -657,7 +659,7 @@ head -c 32 /dev/urandom | base64 | sudo tee /etc/mvmini/library.token &gt;/dev/n
 sudo chown root:mvmini /etc/mvmini/library.token &amp;&amp; sudo chmod 0640 /etc/mvmini/library.token
 sudo systemctl enable --now mvmini@library</pre>
 <p>Each instance has its own folder, port (or socket) and token, and a folder's lock lets only one server open it, so two instances can never share one. <code>service/README.md</code> has the details.</p>
-<p>SIGTERM, which is what <code>systemctl stop</code> sends, stops the server cleanly: no new work is taken, running commands finish, and the folder is closed. Writes are synced as they happen, so SIGKILL or a power cut loses nothing that was acknowledged (chapter 16).</p>
+<p>SIGTERM, which is what <code>systemctl stop</code> sends, stops the server cleanly: no new work is taken, running commands finish, and the folder is closed. Writes are synced as they happen, so SIGKILL or a power cut loses nothing that was acknowledged, unless the server was started with <code>--flush-within</code> or <code>--no-sync</code> (chapter 16).</p>
 <div class="windows"><b>On Windows.</b> systemd is Linux's, and MV Mini has no Windows service. The server runs in a window of its own. Ctrl+C, or closing its window in Windows Terminal, stops it cleanly, as SIGTERM does.</div>
 
 <h2>From other machines</h2>
@@ -962,9 +964,18 @@ procedure AfterBook(const AFile, Id, OldRec, NewRec: string; Deleting: Boolean);
 <p><code>bench [N] [WHERE]</code> times the common operations on <i>N</i> records (20,000 by default): writes with and without syncing, commits, reads, <code>ReadU</code> and <code>Write</code>, <code>ReadMany</code>, <code>SelectAll</code> and <code>SelectPage</code>, building indexes, <code>Find</code> and <code>FindRange</code>, <code>NextId</code>, <code>Compact</code> and reopening. Each line gives the operation, how many, the time and the rate. Run it on an idle machine a few times and keep the best of each line. A synced write costs one flush of the disk; the other lines are bound by the engine. The Python and tiko benches take the same steps.</p>
 
 <h2>A Lazarus browser</h2>
-<p><code>lazarus/mvbrowser</code> is a small Lazarus program built on the <code>mvmini_client</code> package: pick a file, then a record, and it shows the fields by their dictionary names, through their output conversions. Edit a value and Save writes it back under the record's lock, through the field's input conversion. New and Delete add and remove records. <code>mvbrowser [WHERE [FILE [ID]]]</code> opens that database, file and record at start-up. Here it shows the <code>contacts</code> example's file:</p>
+<p><code>lazarus/mvbrowser</code> is a Lazarus program built on the <code>mvmini_client</code> package: pick a file, then a record, and it shows the fields by their dictionary names, through their output conversions. <code>mvbrowser [WHERE [FILE [ID]]]</code> opens that database, file and record at start-up. Here it shows the <code>contacts</code> example's file:</p>
 <p><img src="mvbrowser.png" alt="The MV Mini browser showing a CONTACTS record: NAME, CITY, PHONES and BORN" style="max-width:100%; border:1px solid #ccc"></p>
-<p>Its controls are made in code in <code>FormCreate</code>, so <code>mainform.pas</code> reads top to bottom without the form designer. Open <code>mvbrowser.lpi</code> in the IDE, or build it with <code>lazbuild lazarus/mvbrowser/mvbrowser.lpi</code> (<code>build.sh</code> does when <code>lazbuild</code> is there).</p>
+<ul>
+<li><b>Find</b> goes to a record by its id, or lists the records with a value in an indexed field: the whole value, or how it begins.</li>
+<li><b>Edit</b> a value in the fields' table. A field with several values is edited in the table below it, one value on a line; 2.1 is the first subvalue of value 2. What is typed goes through the field's input conversion. A <code>]</code> or <code>\</code> is only a character there: values and subvalues are added with the buttons.</li>
+<li><b>Save</b> writes under the record's lock. Changes somebody else made to other fields are kept. If you both changed the same field, it shows both versions and asks which to keep. If the record was deleted meanwhile, it asks before putting it back. Changes that are not saved are never dropped without asking.</li>
+<li><b>Undo</b> takes back the last save or delete, unless somebody changed the record since.</li>
+<li><b>Show every value as stored</b> leaves the conversions out, for showing and for typing. A value that does not convert is shown as stored, with <i>not converted</i> beside it.</li>
+<li><b>Copy</b> puts the record on the clipboard, and <b>Export</b> writes the record, the ones listed or the whole file as CSV or JSON.</li>
+</ul>
+<p>Ctrl+S saves, F5 reloads, Ctrl+N makes a new record and Ctrl+G goes to an id.</p>
+<p>The controls are made in code, so <code>mainform.pas</code> reads top to bottom without the form designer. What is done to a record (conversions, merging two people's changes, undoing) is in <code>recedit.pas</code>, which has no window and can be used in a program of your own; <code>tests/browsertest.pas</code> tests it. Open <code>mvbrowser.lpi</code> in the IDE, or build it with <code>lazbuild lazarus/mvbrowser/mvbrowser.lpi</code> (<code>build.sh</code> does when <code>lazbuild</code> is there).</p>
 
 <!-- ================================================================== 15 -->
 <h1 id="ch15"><span class="num">15</span>Clients in other languages</h1>
@@ -1037,21 +1048,51 @@ print mvmini.Extract( rec, 2 )</pre>
 <h2>Crashes</h2>
 <ul>
 <li>A write is acknowledged only after its entry is appended and, with syncing on (the default), flushed to the disk. Through the server, the writes of many sessions share their flushes (chapter 10), but none is acknowledged before its flush.</li>
-<li>A crash or power cut can therefore damage only an entry that was never acknowledged, and only at the end of the log. On the next open, the CRC finds it and it is cut off. The file then holds exactly the writes that completed.</li>
-<li>Damage with good entries after it isn't a torn write, so it isn't cut off: the file is left alone and answers <code>MV_CORRUPT</code>. Opening reads and checks the whole log when there is no current <code>NAME.mvx</code>, and finds it then. After a clean close the next open reads only what was written after the <code>.mvx</code>, so a damaged record is found when it is first read: that read answers <code>MV_CORRUPT</code>, and so does a write, delete or new index that needs it, while the other records go on working. Each record is checked once per open. Restore it from a backup. A data file that has gone missing is reported the same way, never made again empty.</li>
+<li>A crash or power cut can therefore damage only an entry that was never acknowledged, and only at the end of the log. On the next open, the CRC finds it and it is cut off. The file then holds exactly the writes that completed. When several sessions were writing, a power cut may leave a gap with whole entries after it: MV Mini marks the entries it writes before the earlier ones are flushed, so it can tell such a gap, and cuts the log off there. The server prints a line when it cuts anything off.</li>
+<li>Any other damage with good entries after it isn't a torn write, so it isn't cut off: the file is left alone and answers <code>MV_CORRUPT</code>. Opening reads and checks the whole log when there is no current <code>NAME.mvx</code>, and finds it then. After a clean close the next open reads only what was written after the <code>.mvx</code>, so a damaged record is found when it is first read: that read answers <code>MV_CORRUPT</code>, and so does a write, delete or new index that needs it, while the other records go on working. Each record is checked once per open. Restore it from a backup. A data file that has gone missing is reported the same way, never made again empty.</li>
 <li>If a flush fails, the entry is cut off again and that file refuses writes until the database is opened again. Through the server the database stops (<code>MV_IO</code>), so no session is told a write is safe that isn't.</li>
 <li><code>--no-sync</code> (or <code>Open(Folder, False)</code>) skips the flush. That is much faster, but the last writes before a power cut can be lost. They are still safe if only the program crashes. <code>SetFileSync</code> makes the same choice for one file.</li>
+<li>In a file that was not closed cleanly, damage to its last entry, or to entries written since the last flush but one, looks the same as a write that was cut short, and is cut off as one. The same is true of everything a <code>--no-sync</code> run wrote to a file it did not close.</li>
 <li>A transaction's writes are grouped or journaled first, so a crash leaves all of them or none (chapter 7). A damaged journal is discarded whole; it never stops the folder from opening.</li>
 </ul>
 <div class="windows"><b>On Windows.</b> The flushes are made with <code>FlushFileBuffers</code>, and the steps are the same. Opening files and journals left torn by a crash has been tested on Windows; a power cut during writes has not yet been.</div>
 
+<h2>Answers that don't wait for the disk</h2>
+<p><code>mvmini-server --flush-within MS</code> answers a write as soon as the operating system has it, and flushes what was written every <code>MS</code> milliseconds (1 to 60000). It is off unless you give it. <b>With it, a power cut or a system crash can lose the last moment's writes, although the server had acknowledged them.</b> Use it only for data you can enter or load again.</p>
+<ul>
+<li>What can be lost is what was written since the last completed flush: about <code>MS</code> milliseconds, and longer when the disk is slow.</li>
+<li>Each file opens again as it was at some moment before the cut, but two files may go back to different moments. A sequence can go back too, so <code>NextSeq</code> and <code>NextId</code> may give out a number they gave just before the cut.</li>
+<li>A transaction is still stored whole or not at all. One that writes to several files is on the disk before <code>Commit</code> answers.</li>
+<li>A file set to <code>MV_SYNC_ON</code> with <code>SetFileSync</code> is still flushed before each answer. Use it for the files that must not lose anything.</li>
+<li>If only the server is killed, nothing is lost. If a flush fails, the database stops (<code>MV_IO</code>), and writes acknowledged since the last flush may be lost.</li>
+</ul>
+<p>The gain is greatest for one client that writes record by record. On one Linux machine with an SSD, writing 100-byte records:</p>
+<table>
+<tr><th>Writes a second</th><th>1 connection</th><th>8 connections</th><th>32 connections</th></tr>
+<tr><td>default</td><td>960</td><td>3,500</td><td>10,400</td></tr>
+<tr><td><code>--flush-within 20</code></td><td>64,000</td><td>132,000</td><td>117,000</td></tr>
+<tr><td><code>--no-sync</code></td><td>69,000</td><td>135,000</td><td>116,000</td></tr>
+</table>
+<p><code>--no-sync</code> never flushes while it runs, so it sets no limit on what a power cut can take. To load many records without either option, write them in transactions: each <code>Commit</code> costs one flush, or a few when it writes to several files.</p>
+
 <h2>Compaction</h2>
-<p>Old copies of changed and deleted records stay in the log until the file is compacted. <code>Compact(File)</code> writes the live records to a new file, flushes it and swaps it in atomically, so a crash in the middle leaves the old file whole. A file is also compacted on its own, when it's opened or after a write, once it's over 1 MiB and more than half of it is dead.</p>
+<p>Old copies of changed and deleted records stay in the log until the file is compacted. <code>Compact(File)</code> writes the live records to a new file, flushes it and swaps it in atomically, so a crash in the middle leaves the old file whole. A file is also compacted on its own, when it's opened or after a write, once it's over 1 MiB and more than half of it is dead. That needs room on the disk for the new copy. When there is none, the file stays as it is and goes on working, and MV Mini tries again after some minutes.</p>
 
 <h2>Backups</h2>
 <p><code>Db.Backup(Folder)</code> copies the whole database into a new folder while it runs. It notes how long each file is at one moment and copies exactly that much, so the copy is consistent across files, and writes go on while it copies. The copy is made in <code>Folder.partial</code> and renamed to <code>Folder</code> when it is whole and flushed. The folder is on the machine the database is on, and must not exist yet. A server started with <code>--backup-dir</code> takes only a plain folder name, made inside that directory (chapter 10). The copy is an ordinary database folder: open it, serve it, or archive it.</p>
 <pre class="code">Db.Backup('/backup/mvmini-' + FormatDateTime('yyyymmdd', Date));</pre>
+<p>Every entry is checked as it is copied. If one is damaged, the backup answers <code>MV_CORRUPT</code> with the file's name and makes no folder, so a damaged file can't replace your last good backup unnoticed. The backup also holds <code>backup-list.txt</code>, a list of its files and their sizes, which <code>--check</code> uses to find a file that is missing or cut short. MV Mini itself doesn't need it.</p>
 <p>A folder can also be copied with ordinary tools once the server is stopped (or the embedded program has closed it).</p>
+
+<h2>Checking a folder</h2>
+<p><code>mvmini-server --check FOLDER</code> reads and checks every entry of every file of a folder that no program has open, such as a backup. It changes nothing and prints what it finds. Its exit status suits a script:</p>
+<table>
+<tr><th>Status</th><th></th></tr>
+<tr><td>0</td><td>every file is whole</td></tr>
+<tr><td>1</td><td>something is damaged or missing</td></tr>
+<tr><td>2</td><td>the folder could not be checked, for example because a program has it open</td></tr>
+<tr><td>3</td><td>nothing is damaged, but the end of a file was cut short, by a crash or by an incomplete copy</td></tr>
+</table>
 
 <h2>The audit trail</h2>
 <p><code>SetAudit('AUDIT')</code> makes the database record every later write and delete, of every other file, as a record of the file <code>AUDIT</code> (which you create): 1 date · 2 time (both internal, for <code>D</code> and <code>MTS</code>, in the server's time zone) · 3 session · 4 <code>W</code> or <code>D</code> · 5 file · 6 id · 7 who: <code>tcp</code> or <code>tls</code> and the client's address, then <code>app NAME</code> (the application, with a tokens file) and <code>data</code> or <code>admin</code> (when the server has an admin token); <code>unix uid N pid N</code>; <code>embedded</code>; or <code>journal replay</code>. The ids count up from 1. <code>SetAudit('')</code> turns it off and <code>GetAudit</code> says which file it is. The audit file is an ordinary file: index field 5 to see a file's history, and delete old records when they are not needed any more (with an admin token, only admin sessions may; no client may write to it).</p>
@@ -1326,6 +1367,7 @@ The integers are little-endian 32-bit. <code>total</code> counts the bytes after
 <li>The latest entry for a key wins; a delete has an empty value. A record is at most 256 MB.</li>
 <li>After the last entry the file may hold zeros, space reserved for the next writes (chapter 16). A reader stops at the first zero byte where a tag should be.</li>
 <li><b>Groups:</b> a transaction's writes to one file sit between two marker entries, deletes of the keys <code>chr(1)+'group'</code> and <code>chr(1)+'commit'</code>, which no record id can be. A group without its closing marker is a torn write and is not applied.</li>
+<li><b>Flush marks:</b> a delete of the key <code>chr(1)+'mark'</code> comes before entries written while earlier ones were not flushed yet. Its value is 8 bytes, low byte first, and a full stop: how much of the file was known to be on the disk. A reader that only wants the records skips it.</li>
 <li><b>Damage:</b> a bad entry with nothing good after it is a torn write and is cut off. A bad entry followed by a good one is <code>MV_CORRUPT</code>, and the file is left as it is.</li>
 </ul>
 

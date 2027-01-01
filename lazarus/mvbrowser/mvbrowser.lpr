@@ -1,6 +1,6 @@
 { mvbrowser -- a Lazarus window onto an MV Mini database: the files, their records, and each
-  record's fields by their dictionary names, through the dictionary's conversions.  Edit a
-  value and Save (under the record's lock), add or delete records.  See mainform.pas. }
+  record's fields by their dictionary names, through the dictionary's conversions.  Find, edit,
+  save (under the record's lock), undo, add, delete and export records.  See mainform.pas. }
 program mvbrowser;
 
 {$mode objfpc}{$H+}

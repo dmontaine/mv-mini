@@ -94,7 +94,16 @@
       (as a failed flush in a write does), and every waiter not yet covered gets MV_IO.
     - What must be on the disk before a step that cannot be undone is still flushed in place:
       a commit's journal and its files, the catalog before DeleteFile removes a data file,
-      the replay of a journal; a store flushes its deferred writes when it is closed. }
+      the replay of a journal; a store flushes its deferred writes when it is closed.
+
+  A FLUSH WITHIN N MS (optional, with group commit; FlushWithin > 0).  Answers no longer wait for
+  the flush: DurableTicket is 0, and whoever set FlushWithin calls FlushAll at least that often
+  (MvServe has a thread for it).  A power cut can then take back the last moment's acknowledged
+  writes.  Each file still holds a prefix of its writes (FLUSH MARKS in mvstore.pas), but two
+  files may be cut at different moments.  A program that is killed loses nothing: the writes are
+  with the operating system.  Still on the disk before they are answered: a commit over several
+  files, and every write to a file whose sync mode is MV_SYNC_ON.  A flush that fails stops the
+  engine, as always; what it could not store had been acknowledged. }
 unit MvEngine;
 
 {$mode objfpc}{$H+}
@@ -108,6 +117,11 @@ interface
 uses SysUtils, Classes, MvMini, Generics.Collections, MvStore, MvBTree;
 {$WARN 4046 OFF}   { again: compiling a used unit resets it }
 
+const
+  JOURNAL_NAME = '_journal.mvj';
+  BACKUP_LIST = 'backup-list.txt';               { see BACKUP }
+  BACKUP_HEAD = 'MV Mini backup: file, bytes, entries';
+
 type
   { before- and after-write hooks (HOOKS above) }
   TMvBeforeWrite = function(const AFile, Id, OldRec: string; var NewRec: string;
@@ -120,6 +134,8 @@ type
     Folder: string;
     Names: TStringArray;
     Files: array of LongInt;                    { opened for reading }
+    Paths: TStringArray;
+    Opened: array of Boolean;                   { the engine has it open: its log is whole }
     Lengths: array of Int64;
     destructor Destroy; override;
   end;
@@ -256,6 +272,8 @@ type
     LiveConns: LongInt;                         { service: connections being served }
     PreAuth: LongInt;                           { service: of those, yet to give a token }
     Started: Double;
+    FlushWithin: LongInt;                       { ms, or 0: see A FLUSH WITHIN N MS; set before Open }
+    OnNote: procedure(const S: string);         { told what an open cut off (FLUSH MARKS in mvstore.pas); may be nil }
 
     constructor Create;
     destructor Destroy; override;
@@ -347,6 +365,10 @@ type
       on the disk -- MV_OK -- or when a flush failed -- MV_IO and Msg (the engine has stopped).
       Ticket 0: MV_OK at once. }
     function WaitDurable(Ticket: Int64; var Msg: string): LongInt;
+    { A FLUSH WITHIN N MS: the ticket of what is not flushed yet, whether answers wait for it or
+      not (holding the engine); and all of it flushed (not holding it) }
+    function FlushTicket: Int64;
+    function FlushAll(var Msg: string): LongInt;
 
   private
     FDir: string;
@@ -477,7 +499,6 @@ const
   FORMAT_KEY   = '_format';         { the folder's DATA_FORMAT }
   NEXTID_KEY   = '_nextid.';        { & file: NextId's last id }
   OPT_AUDIT    = 1;
-  JOURNAL_NAME = '_journal.mvj';
   QUEUE_MAX    = 1024 * 1024;       { a watcher's queue past this becomes one overflow note }
 
   { A transaction's pending writes are held in memory and copied into the journal at Commit:
@@ -1618,6 +1639,7 @@ begin
     FLockFd := -1;
     Exit(St);
   end;
+  if (FCatalog.CutNote <> '') and Assigned(OnNote) then OnNote(FCatalog.CutNote);
   FIsOpen := True;
   Started := NowTimer;
   Commands := 0;
@@ -1754,6 +1776,12 @@ end;
 
 function TEngine.DurableTicket: Int64;
 begin
+  if FlushWithin > 0 then Result := 0 else Result := FlushTicket;
+end;
+
+{ What has been written and not flushed, for WaitDurable: whether answers wait for it or not. }
+function TEngine.FlushTicket: Int64;
+begin
   Result := 0;
   if not FGroupCommit then Exit;
   pthread_mutex_lock(@FFlushMx);
@@ -1886,6 +1914,17 @@ begin
   pthread_mutex_unlock(@FFlushMx);
 end;
 
+{ Not holding the engine: flushes whatever is not flushed yet. }
+function TEngine.FlushAll(var Msg: string): LongInt;
+var
+  Ticket: Int64;
+begin
+  EnterCriticalSection(Mutex);
+  Ticket := FlushTicket;
+  LeaveCriticalSection(Mutex);
+  Result := WaitDurable(Ticket, Msg);
+end;
+
 function TEngine.CatGet(const Nm: string; var Rec: string): LongInt;
 begin
   Result := FCatalog.Get(Nm, Rec);
@@ -1901,6 +1940,13 @@ end;
 
 procedure TEngine.ApplySync(Fsp: TFileState);
 begin
+  { a journal's writes are flushed once for each file, at the end (ReplayJournal) }
+  if FReplaying then
+  begin
+    Fsp.Store.SyncWrites := False;
+    Exit;
+  end;
+  Fsp.Store.ForceSync := (FlushWithin > 0) and (Fsp.SyncMode = MV_SYNC_ON);
   case Fsp.SyncMode of
     MV_SYNC_ON:  Fsp.Store.SyncWrites := True;
     MV_SYNC_OFF: Fsp.Store.SyncWrites := False;
@@ -1940,6 +1986,7 @@ begin
     Fsp := nil;
     Exit(St);
   end;
+  if (Fsp.Store.CutNote <> '') and Assigned(OnNote) then OnNote(Fsp.Store.CutNote);
   if not Marked then FCatalog.Put(Nm, ReplacePart(Cat, FM, CAT_HASDATA, '1'));
   ApplySync(Fsp);
   UseGroup(Fsp.Store);
@@ -2350,6 +2397,7 @@ begin
   end;
   M := '';
   RemoveFilePath(FDir + '/' + Nm + '.mvf', M);
+  if PathExists(FDir + '/' + Nm + '.mvf.compact') then RemoveFilePath(FDir + '/' + Nm + '.mvf.compact', M);
   if PathExists(FDir + '/' + Nm + '.mvx') then RemoveFilePath(FDir + '/' + Nm + '.mvx', M);
   if Nm = AuditFile then SetAudit('');
   Result := MV_OK;
@@ -3585,15 +3633,20 @@ begin
       else
         St := DoDel(0, Fsp, Id);
       if St <> MV_OK then Break;
-      St := Fsp.Store.SyncNow;
-      if St <> MV_OK then
+    end;
+    { every open file was opened by the replay: each (the audit file too) flushed once, before
+      the journal goes }
+    if St = MV_OK then
+      for Fsp in FFiles.Values do
       begin
+        St := Fsp.Store.SyncNow;
+        if St = MV_OK then Continue;
         LastMsg := 'journal: ' + Fsp.Store.LastMsg;
         Break;
       end;
-    end;
     FReplaying := False;
     if St <> MV_OK then Exit(St);                { the journal stays for the next try }
+    for Fsp in FFiles.Values do ApplySync(Fsp);
   end;
   M := '';
   if not RemoveFilePath(Path, M) then Exit(Fail(MV_IO, 'journal: ' + M));
@@ -4387,7 +4440,14 @@ end;
   engine, between commands, so no commit is half done) opens every file and notes its length.
   BackupCopy (not holding it) copies those bytes from the open handles -- which keep reading the
   same file even if a compaction swaps a new one in, or the file is deleted -- into
-  folder.partial, flushes it all, then renames it to folder.  A failed backup leaves no folder. }
+  folder.partial, flushes it all, then renames it to folder.  A failed backup leaves no folder.
+
+  Every entry is checked as it is copied (TLogCheck in mvstore.pas): a damaged one fails the
+  backup with MV_CORRUPT, so damage is told and never takes a good backup's place.  A file not
+  opened since a crash may end in a write cut short; the copy ends before it, where opening the
+  file would cut it.  BACKUP_LIST, a text file in the backup, holds each file's length and number
+  of entries, for mvmini-server --check: a copy of the backup cut short between two entries looks
+  whole otherwise.  Nothing else reads it, and it means nothing once the backup is opened. }
 destructor TBackupPlan.Destroy;
 var
   I: LongInt;
@@ -4447,6 +4507,10 @@ begin
     SetLength(Plan.Names, K + 1);
     SetLength(Plan.Files, K + 1);
     SetLength(Plan.Lengths, K + 1);
+    SetLength(Plan.Paths, K + 1);
+    SetLength(Plan.Opened, K + 1);
+    Plan.Paths[K] := Src;
+    Plan.Opened[K] := (I = 0) or FFiles.ContainsKey(Names[I]);
     Plan.Names[K] := Names[I];
     Plan.Files[K] := F;
     Plan.Lengths[K] := N;
@@ -4454,16 +4518,39 @@ begin
   Result := MV_OK;
 end;
 
-{ Not holding the engine: may take as long as the disk does.  MV_OK, or MV_IO with msg. }
+{ Not holding the engine: may take as long as the disk does.  MV_OK, or MV_IO or MV_CORRUPT with
+  msg. }
 function BackupCopy(Plan: TBackupPlan; var Msg: string): LongInt;
 const
   PIECE = 4 * 1024 * 1024;
 var
-  PartDir, Buf, M: string;
+  PartDir, Buf, M, List: string;
   St, I: LongInt;
   Dst: cint;
   At, Want, Got: Int64;
   Ok: Boolean;
+  Ck: TLogCheck;
+
+  { every byte of file I was copied and checked: cuts off what an open would }
+  procedure Judge;
+  begin
+    if not Ck.Finish and
+       (Plan.Opened[I] or
+        ((Ck.BadAt >= 0) and not IsTornAt(Plan.Files[I], Plan.Paths[I], Ck.BadAt, Plan.Lengths[I]))) then
+    begin
+      Msg := Plan.Names[I] + ' is damaged at byte ' + IStr(Ck.LogEnd) + ': no backup was made (restore the file ' +
+             'from an earlier one; mvmini-server --check names every damaged file)';
+      St := MV_CORRUPT;
+      Exit;
+    end;
+    if (Ck.Keeps < Plan.Lengths[I]) and (FpFtruncate(Dst, Ck.Keeps) <> 0) then
+    begin
+      Ok := False;
+      M := FsErrText(fpgeterrno);
+    end;
+    List := List + Plan.Names[I] + '.mvf ' + IStr(Ck.Keeps) + ' ' + IStr(Ck.Entries) + LineEnding;
+  end;
+
 begin
   PartDir := Plan.Folder + '.partial';
   M := '';
@@ -4475,10 +4562,12 @@ begin
   Buf := '';
   SetLength(Buf, PIECE);
   St := MV_OK;
+  List := BACKUP_HEAD + LineEnding;
   for I := 0 to High(Plan.Names) do
   begin
     Ok := CreatePrivate(PartDir + '/' + Plan.Names[I] + '.mvf', Dst, M);
     At := 0;
+    Ck := TLogCheck.Create;
     while Ok and (At < Plan.Lengths[I]) do
     begin
       Want := Plan.Lengths[I] - At;
@@ -4496,9 +4585,12 @@ begin
         St := MV_IO;
         Break;
       end;
+      Ck.Feed(PByte(Buf), Got);
       Ok := WriteAllFd(Dst, PByte(Buf), Got, M);
       At := At + Got;
     end;
+    if Ok and (St = MV_OK) then Judge;
+    Ck.Free;
     if Ok and (St = MV_OK) then Ok := SyncFd(Dst, M);
     if (not Ok) and (St = MV_OK) then
     begin
@@ -4507,6 +4599,18 @@ begin
     end;
     if Dst >= 0 then FpClose(Dst);
     if St <> MV_OK then Break;
+  end;
+  if St = MV_OK then
+  begin
+    List := List + 'end' + LineEnding;
+    Ok := CreatePrivate(PartDir + '/' + BACKUP_LIST, Dst, M);
+    if Ok then Ok := WriteAllFd(Dst, PByte(List), Length(List), M) and SyncFd(Dst, M);
+    if Dst >= 0 then FpClose(Dst);
+    if not Ok then
+    begin
+      Msg := BACKUP_LIST + ': ' + M;
+      St := MV_IO;
+    end;
   end;
   if St = MV_OK then St := SyncDir(PartDir, Msg);
   if St = MV_OK then

@@ -1,22 +1,22 @@
-# MV Mini 0.3.0.1
+# MV Mini 0.3.1
 
 MV Mini is a small multivalue database written in Free Pascal, for Linux and Windows. A program can open a database folder directly (embedded mode) or connect to `mvmini-server` (service mode); both modes have the same calls. Clients are included for Pascal, Python, Lua and tiko, a BASIC-like language hosted at https://tiko-lang.net.
 
-## New in 0.3.0.1
+## New in 0.3.1
 
-* **An installer for Windows.** It needs no administrator's rights, lets you choose the program and database folders, can add the programs to `Path`, and puts the server, the record browser and the book in the Start menu. The uninstaller never removes a database folder.
-* **Saved tokens on Windows.** The server saves its token for your own programs, so `MVMINI_TOKEN` need not be set in every new window. `mvtoken` saves the token of any other server.
-* **UTF-8 on Windows.** The programs write UTF-8 whatever the window's code page. In 0.3.0, `mvcsv export` and `dump` could write `?` in place of a character: export such data again. The database itself was never affected.
-* **On Linux**, programs built with Free Pascal 3.2.4 no longer stop with "invalid pointer" as they end. Nothing else changes there.
-* The engine, the file format and the protocol are the ones of 0.3.0. Database folders and existing programs work unchanged.
+* **Full disks and power cuts.** A full disk no longer stops a file from opening, and a power cut while several sessions write no longer leaves a file that will not open. A transaction refused because the disk failed stays refused.
+* **Checked backups.** A backup of a damaged file now says so instead of copying the damage. `mvmini-server --check FOLDER` checks every record of a backup, or of any folder no program has open, and changes nothing.
+* **`mvmini-server --flush-within MS`**, off by default, answers writes before they are on the disk and flushes them every MS milliseconds. Small writes are then many times faster, but a power cut can lose the last moment's acknowledged writes.
+* **The record browser** finds records by id or by an indexed field, edits values one on a line, undoes the last save or delete, exports CSV and JSON, and asks before one person's change replaces another's. It also mends two faults that could store a typed value wrongly: see `CHANGES.md`.
+* The wire protocol is unchanged and existing programs work as they are. A file that a power cut left with a gap must be opened once by 0.3.1 before 0.3.0.1 can open it.
 
 ## Download
 
 | System | File |
 |---|---|
-| Linux x86-64 | `mvmini-0.3.0.1.zip` |
-| Windows x86-64, the installer | `win-mvmini-0.3.0.1-setup.exe` |
-| Windows x86-64, to unpack and run without installing | `win-mvmini-0.3.0.1.zip` |
+| Linux x86-64 | `mvmini-0.3.1.zip` |
+| Windows x86-64, the installer | `win-mvmini-0.3.1-setup.exe` |
+| Windows x86-64, to unpack and run without installing | `win-mvmini-0.3.1.zip` |
 
 Each holds the sources, prebuilt programs, the book *Using the MV Mini System* (PDF) and the documentation. A database folder made on one system works on the other.
 
@@ -31,8 +31,8 @@ Requirements:
 Install:
 
 ```bash
-unzip mvmini-0.3.0.1.zip
-cd mvmini-0.3.0.1
+unzip mvmini-0.3.1.zip
+cd mvmini-0.3.1
 ./install.sh
 ```
 
@@ -54,13 +54,13 @@ Requirements:
 * OpenSSL 3 and Lua 5.4 are included.
 * Optional: Python 3 for the Python client, Free Pascal 3.2 to rebuild from source.
 
-With the installer: run `win-mvmini-0.3.0.1-setup.exe`, then start **MV Mini Server** from the Start menu. It serves your database folder until you close its window; nothing starts by itself when Windows does. Remove MV Mini in Settings, Apps.
+With the installer: run `win-mvmini-0.3.1-setup.exe`, then start **MV Mini Server** from the Start menu. It serves your database folder until you close its window; nothing starts by itself when Windows does. Remove MV Mini in Settings, Apps.
 
 With the zip, in PowerShell:
 
 ```powershell
-Expand-Archive win-mvmini-0.3.0.1.zip .
-cd win-mvmini-0.3.0.1
+Expand-Archive win-mvmini-0.3.1.zip .
+cd win-mvmini-0.3.1
 .\bin\mvmini-server.exe .\data
 ```
 

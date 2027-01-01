@@ -27,8 +27,8 @@ mvmini-hello ./other-data       # the same program, embedded: it opens the folde
 MV Mini runs on 64-bit Windows 10 (version 1903 or later) and Windows 11. The installer, `win-mvmini-VERSION-setup.exe`, puts it in a folder you choose, adds the server to the Start menu and, if you like, the programs to `Path`; its uninstaller leaves your databases alone. Or unpack `win-mvmini-VERSION.zip` and run it from its folder. In PowerShell:
 
 ```powershell
-Expand-Archive win-mvmini-0.3.0.1.zip .
-cd win-mvmini-0.3.0.1
+Expand-Archive win-mvmini-0.3.1.zip .
+cd win-mvmini-0.3.1
 .\bin\hello.exe .\hello-data                    # embedded: it opens the folder itself
 .\bin\mvmini-server.exe .\data                  # the server, in a window of its own
 ```
@@ -120,7 +120,9 @@ mvmini-server /var/lib/mvmini/data --host 0.0.0.0 --token-file /etc/mvmini/token
 * `service/` has systemd units for one server, or one per database folder: see [service/README.md](service/README.md).
 * `TMvService` (unit `MvEmbedded`) serves a folder from a thread of your own program, with your extensions and hooks. `server/custom_server.pas` (`bin/custom-server`) is a server with the example extensions built in.
 
-Chapter 10 of the book covers the service in full.
+* `--flush-within MS` answers writes before they are on the disk and flushes them every MS milliseconds. It is off by default. **With it, a power cut can lose the last moment's acknowledged writes.** Files set to `MV_SYNC_ON`, and commits over several files, still wait for the disk.
+
+Chapter 10 of the book covers the service in full, and chapter 16 what each choice risks.
 
 ## Extensions and hooks
 
@@ -153,7 +155,7 @@ St := Db.CallExtension('ORDERS.POST', Join([Cust, Item, '2']), OrderId);   { any
 | `mvdict WHERE FILE ...` | the dictionary from the command line |
 | `mvbank [...]` | a multi-threaded load test that checks its own result; `--server-side` does each transfer with ACCOUNTS.TRANSFER |
 | `bench [N] [WHERE]` | times the common operations |
-| `mvbrowser [WHERE [FILE [ID]]]` | a Lazarus window that browses and edits records through the dictionary (`lazarus/mvbrowser`) |
+| `mvbrowser [WHERE [FILE [ID]]]` | a Lazarus window that finds, browses, edits and exports records through the dictionary (`lazarus/mvbrowser`) |
 
 ## Clients
 
@@ -176,19 +178,22 @@ examples/nginx/run-all.sh       # after ./build.sh; needs nginx with the stream 
 
 A database is a folder: `mvmini.lock` (held by the one program that owns the folder), `_catalog.mvf` (files, indexes, dictionaries, limits, sequences), one `NAME.mvf` per file with its `NAME.mvx` (the id map and indexes saved at a clean close, to open fast; it can always be deleted), `_journal.mvj` while a transaction over several files is being stored, and `server.token` when the server made its own. Folders are created with mode 0700 and files with 0600.
 
-Each `.mvf` is an append-only log of CRC-checked entries. A write is one append and a flush (`--no-sync` or `Open(Folder, False)` trades the flush for speed). After a crash a torn entry at the end is cut off; damage with good entries after it gives `MV_CORRUPT` and leaves the file alone: at open when the whole log is read, or, when the file opens from its `.mvx`, at the first read of the damaged record. Old copies are reclaimed by `Compact`, or automatically once more than half of a file over 1 MB is dead. `Backup` copies a consistent folder while writes go on.
+Each `.mvf` is an append-only log of CRC-checked entries. A write is one append and a flush (`--no-sync` or `Open(Folder, False)` trades the flush for speed). After a crash what was cut short at the end is cut off; other damage with good entries after it gives `MV_CORRUPT` and leaves the file alone: at open when the whole log is read, or, when the file opens from its `.mvx`, at the first read of the damaged record. Old copies are reclaimed by `Compact`, or automatically once more than half of a file over 1 MB is dead. `Backup` copies a consistent folder while writes go on, and checks every entry it copies. `mvmini-server --check FOLDER` checks a backup, or any folder no program has open.
 
 Chapter 16 of the book covers storage and operations, chapter 18 lists the limits, and appendix B gives the file formats.
 
 ## Tests
 
 ```bash
-./build.sh test                 # bin/selftest, bin/test_mvmini, and bin/test_libmvmini with a C compiler
+./build.sh test                 # the programs of tests/, and bin/test_libmvmini with a C compiler
 ```
 
 On Windows, `.\build.ps1 test`.
 
-* `bin/selftest` tests the units in its own process, including a service run in-process on ports 7701-7708.
+* `bin/selftest` tests the units in its own process, including a service run in-process on ports 7701-7710.
+* `bin/storetest` puts the engine under faults: full disks, power cuts played on copies of files, damage, failed flushes.
+* `bin/browsertest` tests what the record browser does to records, without its window: conversions, two people at one record, undo, export.
+* `bin/modeltest` does random work on a folder and compares every record and search with a plain list.
 * `bin/test_mvmini` starts `bin/mvmini-server` over TCP, a Unix socket and TLS, and tests the client against it.
 * Each client has its own tests: `python3 clients/python/test_mvmini.py`, `lua5.4 clients/lua/test_mvmini.lua`, and the tiko client's `bin/test_mvmini` in `clients/tiko`.
 
@@ -210,7 +215,7 @@ programs/        hello marks dates dump counter example-client contacts library 
 examples/        embedded.pas; nginx/: mvmini-server behind nginx, eight examples with run.sh
 lazarus/         mvbrowser: a Lazarus record browser
 libmvmini/       the engine as a C library (libmvmini.so): libmvmini.pas, libmvmini.h, a C test
-tests/           selftest.pas, test_mvmini.pas
+tests/           selftest.pas, storetest.pas, modeltest.pas, browsertest.pas, test_mvmini.pas
 clients/python/  mvmini.py, its tests and programs
 clients/lua/     mvmini.lua + mvrec.lua (the client), mvserver.lua (Lua commands in the server),
                  mvmini_http.lua + nginx/ (the HTTP/JSON gateway), test_mvmini.lua

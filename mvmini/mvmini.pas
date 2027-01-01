@@ -41,7 +41,7 @@ interface
 uses SysUtils, MvTls;
 
 const
-  MVMINI_VERSION = '0.3.0.1';      { the MV Mini release: the one place it is set }
+  MVMINI_VERSION = '0.3.1';      { the MV Mini release: the one place it is set }
   CLIENT_VERSION = MVMINI_VERSION;
   PROTOCOL = 2;                  { the wire protocol it speaks }
   MIN_PROTOCOL = 1;              { the oldest server protocol it works with }

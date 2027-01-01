@@ -17,6 +17,7 @@ top of each unit describes it in full, and the book (`book/Using-MV-Mini.pdf`) d
 | `MvEngine` (`mvengine.pas`) | one open database folder: the catalog, locks and their queues, transactions and the journal, indexes, the dictionary, watches, audit, backup, hooks, group commit | used by the rest; the type of a write hook (`TMvBeforeWrite`, `TMvAfterWrite`) |
 | `MvStore` (`mvstore.pas`) | one file's append-only log: CRC-32 entries, recovery after a crash, growing ahead, compaction, deferred flushes, the saved id map (`NAME.mvx`) | used by `MvEngine` |
 | `MvKeyMap` (`mvkeymap.pas`) | a file's id map: where each record's latest entry is, packed in one block | used by `MvStore` |
+| `MvCheck` (`mvcheck.pas`) | `CheckFolder`: reads and checks every entry of a folder without opening it (`mvmini-server --check`) | checking a folder or a backup |
 | `MvBTree` (`mvbtree.pas`) | the indexes: a B+tree of packed pages, with counts for `Count*` | used by `MvEngine` |
 | `mvmini_client.pas`, `mvmini_client.lpk` | the Lazarus package of the units; Lazarus writes the `.pas` | Lazarus projects |
 
@@ -91,8 +92,9 @@ The package holds every unit, so `uses MvEmbedded;` works too, for a folder open
 program itself or served from it (a Lazarus project already puts `cthreads` first in its uses
 on Unix, which embedded mode needs).
 
-`lazarus/mvbrowser` is an example: a window that lists files and records and edits a record's
-fields by their dictionary names, under the record's lock.
+`lazarus/mvbrowser` is an example: a window that finds records, edits their fields and values
+by their dictionary names and saves under the record's lock, keeping what others changed.  What it
+does to a record is in `recedit.pas`, apart from the window, and can be used in a program of yours.
 
 ## Building and testing
 

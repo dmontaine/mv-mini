@@ -10,7 +10,7 @@
       ./build.sh test          (or bin/selftest)
 
   It works in a temporary folder of its own ($TMPDIR, else /tmp), which it removes, and serves
-  on ports 7701-7709.  The TLS tests need openssl and the Lua tests Lua 5.4; each set is skipped
+  on ports 7701-7710.  The TLS tests need openssl and the Lua tests Lua 5.4; each set is skipped
   without them.  Prints "MV Mini selftest: N passed, M failed" and exits 1 when M > 0. }
 program selftest;
 
@@ -33,6 +33,7 @@ const
   PORT_LIMIT = 7707;     { the HELLO deadline, frame claims, accept back-off }
   PORT_STOP = 7708;      { StopServe }
   PORT_SAVED = 7709;     { a token saved for the address (Windows) }
+  PORT_WITHIN = 7710;    { a flush within some milliseconds }
 {$IFDEF UNIX}
   MSG_NOSIGNAL_ = $4000;
 {$ELSE}
@@ -3468,6 +3469,75 @@ end;
 
 { ---------------------------------------------------------------- Lua commands }
 
+{ --flush-within: a write is answered before its flush, which follows in time; a file set to
+  MV_SYNC_ON and a commit over two files still wait; a flush that fails stops the engine }
+procedure TestFlushWithin(const D33: string);
+var
+  Svc: TMvService;
+  A: TMvDatabase;
+  Was: Int64;
+  I, St: LongInt;
+  T0: Double;
+  WasGroup: Boolean;
+begin
+  WasGroup := ServeGroupCommit;
+  ServeGroupCommit := True;
+  ServeFlushWithin := 400;
+  Svc := StartService(D33, '127.0.0.1', PORT_WITHIN, 'w1th1n');
+  A := TMvDatabase.Create;
+  try
+    if Svc = nil then Exit;
+    CheckSt(A.Connect('127.0.0.1', PORT_WITHIN, 'w1th1n'), MV_OK, 'connect to a server that flushes within 400 ms');
+    A.CreateFile('F');
+    A.CreateFile('G');
+    A.CreateFile('ON');
+    A.SetFileSync('ON', MV_SYNC_ON);
+    A.Write('F', '0', 'x');
+    A.Write('G', '0', 'x');
+    A.Write('ON', '0', 'x');
+    { just after a flush there are 400 ms to the next }
+    Was := FlushCount;
+    T0 := NowSecs;
+    while (FlushCount = Was) and (NowSecs - T0 < 5) do Sleep(1);
+    Check(NowSecs - T0 < 2, 'what was written is flushed in time');
+    Sleep(20);
+    Was := FlushCount;
+    T0 := NowSecs;
+    for I := 1 to 50 do A.Write('F', IntToStr(I), 'x');
+    if NowSecs - T0 < 0.3 then CheckEq(IntToStr(FlushCount - Was), '0', '50 writes are answered with no flush');
+    T0 := NowSecs;
+    while (FlushCount = Was) and (NowSecs - T0 < 5) do Sleep(1);
+    Sleep(20);
+    CheckEq(IntToStr(FlushCount - Was), '1', 'which one flush then makes durable');
+    Was := FlushCount;
+    A.Write('ON', '1', 'x');
+    Check(FlushCount > Was, 'a file set to MV_SYNC_ON is flushed before the answer');
+    Was := FlushCount;
+    A.BeginTransaction;
+    A.Write('F', '1', 'y');
+    A.Write('G', '1', 'y');
+    CheckSt(A.Commit, MV_OK, 'a commit over two files');
+    Check(FlushCount >= Was + 5, 'is on the disk before the answer');
+    { a flush that fails }
+    FailFlush := 1;
+    St := A.Write('F', '2', 'y');
+    CheckSt(St, MV_OK, 'a write whose flush will fail is answered');
+    T0 := NowSecs;
+    while (FailFlush > 0) and (NowSecs - T0 < 5) do Sleep(1);
+    Sleep(50);
+    CheckSt(A.Write('F', '3', 'y'), MV_IO, 'the next one is told that the database stopped');
+    A.Close;
+  finally
+    FailFlush := 0;
+    ServeFlushWithin := 0;
+    ServeGroupCommit := WasGroup;
+    A.Free;
+    T0 := NowSecs;
+    StopService(Svc);
+    Check(NowSecs - T0 < 3, 'and the server stops at once');
+  end;
+end;
+
 procedure WriteText(const Path, Text: string);
 begin
   PutBytes(Path, Text);
@@ -3725,6 +3795,7 @@ begin
     TestTls(Tmp + '/tls', Tmp + '/db23');
     TestLimits(Tmp + '/db24');
     TestStopServe(Tmp + '/db15');
+    TestFlushWithin(Tmp + '/db33');
     TestFileNames(Tmp + '/db25');
     TestLua(Tmp + '/lua', Tmp + '/luadb');
   finally

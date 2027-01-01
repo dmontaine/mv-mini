@@ -30,7 +30,7 @@
         <PackageName Value="LCL"/>
       </Item2>
     </RequiredPackages>
-    <Units Count="2">
+    <Units Count="4">
       <Unit0>
         <Filename Value="mvbrowser.lpr"/>
         <IsPartOfProject Value="True"/>
@@ -43,6 +43,16 @@
         <ResourceBaseClass Value="Form"/>
         <UnitName Value="MainForm"/>
       </Unit1>
+      <Unit2>
+        <Filename Value="recedit.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="RecEdit"/>
+      </Unit2>
+      <Unit3>
+        <Filename Value="askforms.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="AskForms"/>
+      </Unit3>
     </Units>
   </ProjectOptions>
   <CompilerOptions>

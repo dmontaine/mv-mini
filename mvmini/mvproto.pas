@@ -520,7 +520,7 @@ begin
         if St <> MV_OK then Msg := E.LastMsg;
       end;
     finally
-      Ticket := E.DurableTicket;
+      Ticket := E.FlushTicket;
       LeaveCriticalSection(E.Mutex);
     end;
     { what the copy takes is on the disk first (GROUP COMMIT in mvengine.pas) }

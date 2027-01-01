@@ -37,7 +37,9 @@ fpcc libmvmini.so "$here/libmvmini/libmvmini.pas" -Cg -FU"$out/units/lib"
 for f in "$here"/programs/*.pas "$here"/examples/*.pas; do
     [ -e "$f" ] && fpcc "$(basename "$f" .pas)" "$f" -Fu"$here/extensions"
 done
-for f in "$here"/tests/*.pas; do fpcc "$(basename "$f" .pas)" "$f" -Fu"$here/extensions"; done
+for f in "$here"/tests/*.pas; do
+    fpcc "$(basename "$f" .pas)" "$f" -Fu"$here/extensions" -Fu"$here/lazarus/mvbrowser"
+done
 echo "built:$built"
 if command -v lazbuild >/dev/null; then
     lazbuild -q "$here/lazarus/mvbrowser/mvbrowser.lpi" >/dev/null 2>"$out/lazbuild.log" \
@@ -47,7 +49,17 @@ else
     echo "(mvbrowser skipped: no lazbuild)"
 fi
 if [ "${1:-}" = "test" ]; then
-    for t in "$here"/tests/*.pas; do "$out/$(basename "$t" .pas)"; done
+    # at the same time (only selftest uses ports); each one's output when it has ended
+    pids=() names=() bad=0
+    for t in "$here"/tests/*.pas; do
+        n="$(basename "$t" .pas)"
+        "$out/$n" >"$out/$n.log" 2>&1 & pids+=($!); names+=("$n")
+    done
+    for i in "${!pids[@]}"; do
+        wait "${pids[$i]}" || bad=1
+        cat "$out/${names[$i]}.log"
+    done
+    [ "$bad" = 0 ] || { echo "build.sh: a test failed" >&2; exit 1; }
     if command -v cc >/dev/null; then
         cc -O2 -Wall -I"$here/libmvmini" "$here/libmvmini/test_libmvmini.c" -L"$out" -lmvmini -Wl,-rpath,'$ORIGIN' \
             -lpthread -o "$out/test_libmvmini"

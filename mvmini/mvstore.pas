@@ -7,7 +7,8 @@
   Opening reads the log once, keeping each live key's entry offset in memory.  A torn or
   damaged entry at the end (a crash in the middle of a write) is cut off, so the file always
   holds a prefix of the writes that were made.  A damaged entry with a good entry anywhere
-  after it is not a torn write: the file is left alone and Open answers MV_CORRUPT.  A write
+  after it is not a torn write, unless FLUSH MARKS says so: the file is left alone and Open
+  answers MV_CORRUPT.  A write
   is one append, then an fsync when SyncWrites is on (the default).  When an fsync fails the
   entry is cut off again and the store refuses every later write (MV_IO) until it is opened
   again: after a failed fsync the kernel's copy of the file can no longer be trusted.
@@ -27,12 +28,40 @@
 
   Compact rewrites the live entries to a new file and swaps it in atomically.  A file over 1 MB
   compacts on its own when more than half of it is dead: when it is opened, and after a write.
+  One that fails before the swap (a full disk, for one) has changed nothing: the open or the
+  write goes on with the file as it is, and it is not tried again for COMPACT_RETRY.  When the
+  swap was made and its name could not be flushed, a power cut could bring the old file back, so
+  the store then takes no more writes (as after a failed flush), and Open answers MV_IO.
 
   DEFERRED FLUSHES (group commit).  A store with a Group does not flush a synced write itself:
   it appends the entry, notes that it has unflushed writes (Pending) in its Group, and leaves
   the flush to whoever acknowledges the write (TEngine.WaitDurable), which flushes every pending
   store at once, not holding the engine.  Without a Group (the default) a write is flushed in
   Append as before.  See GROUP COMMIT in mvengine.pas.
+
+  FLUSH MARKS.  The disk is free to write unflushed pages in any order, so after a power cut a
+  later one can be there and an earlier one not: a hole in the log with good entries after it,
+  which is no damage, since nothing after the last flush was promised.  To tell the two apart,
+  an entry written while something before it was not flushed yet has a flush mark before it: a
+  delete of the reserved key chr(1) & "mark" whose value is DurableEnd (8 bytes, and a dot), how
+  far the log was on the disk when it was written.  An older MV Mini reads a mark as a delete of nothing.
+    - A mark speaks for the entries that begin after it in the same 512 bytes (a SECTOR, the
+      least a disk writes whole), so one mark serves many small entries, and an entry that
+      reached the disk always has its mark there too.  An entry with no mark in its sector was
+      written when everything before it was on the disk, as every entry of an older MV Mini is
+      taken to be.  A store whose writes are flushed one by one writes no marks.
+    - Opening finds damage at P and good entries after it.  When every one of them has a mark
+      in its sector and no mark after P says more than P was on the disk, P was never flushed:
+      a torn write, cut off with all after it.  Otherwise flushed data is damaged: refused.
+    - The .mvx of a clean close is a witness too: damage before the end of the log it covers
+      (SaidFlushed) is refused, also in the last entry.  One that does not match a log which
+      opened is deleted, so that it is never a witness against a later log.
+    - An entry that needs no mark but would begin in a marked sector gets one that says
+      everything before it was on the disk, and so does the end of the log at a clean close.
+  What cannot be told apart from a power cut, and is cut off: damage to what was written since
+  the last flush but one, when nothing was written since that flush and the file was not closed
+  cleanly, or its .mvx is gone (the last write or group of the log has always been so); and after a run without flushes
+  (--no-sync) that was not closed, damage anywhere in what that run wrote.
 
   THE SAVED KEY MAP (<name>.mvx, only for a store with UseSnapshot: the engine's data files).
   Reading a large log at every open is the slowest part of opening a file, so at a clean close
@@ -76,8 +105,12 @@ const
   OP_PUT = 1;
   OP_DEL = 2;
   MAX_VALUE = Int64(256) * 1024 * 1024;        { 256 MB per record }
+  COMPACT_RETRY = 5 * 60 * 1000;               { ms until a compaction that failed is tried again }
   GROUP_BEGIN = #1'group';
   GROUP_END = #1'commit';
+  FLUSH_MARK = #1'mark';                       { see FLUSH MARKS }
+  MARK_LEN = ENTRY_HEAD + 5 + 9;
+  SECTOR = 512;
 
   { PERMISSIONS.  Everything MV Mini makes is its owner's alone, whatever the umask: folders
     0700, files 0600.  In embedded mode these modes are the only access control there is. }
@@ -123,6 +156,7 @@ type
     ForceSync: Boolean;                          { with a Group: flush in Append all the same }
     Pending: Boolean;                            { written with a flush deferred, not flushed yet }
     DurableEnd: Int64;                           { the log is on the disk up to here }
+    CutNote: string;                             { what the last Open cut off by its FLUSH MARKS, or '' }
     Gen: Int64;                                  { a number of this open, unique in the process }
     { THE SAVED KEY MAP }
     UseSnapshot: Boolean;                        { load and save <name>.mvx (set before Open) }
@@ -182,6 +216,18 @@ type
     Big: string;                                 { Scan: an entry larger than the piece }
     LiveBytes: Int64;
     FTrack: TLocMap;                             { see Touched }
+    GroupFrom: Int64;                            { where the group going on begins }
+    { FLUSH MARKS }
+    Unsynced: Boolean;                           { opened, and not known to be on the disk up to DurableEnd }
+    MarkSector: Int64;                           { the sector the last mark is in, or -1 }
+    MarkUpTo: Int64;                             { what it says }
+    RunOpen: Boolean;                            { and nothing written since says more was flushed }
+    CompactAt: QWord;                            { a compaction failed: the next no sooner than this tick }
+    function Marks: string;
+    procedure MarkEnd;
+    function NeverFlushed(At, Size: Int64): Boolean;
+    function SaidFlushed(At: Int64): Boolean;
+    function CompactDue: Boolean;
     function ReadFull(Pos_: Int64; var Buf: string; N: LongInt): Boolean;
     function ReadChecked(const Key: string; const Loc: TEntryLoc; var Value: string): LongInt;
     function ReadInto(Pos_: Int64; P: PByte; N: LongInt): Boolean;
@@ -190,7 +236,7 @@ type
     function LoadSnapshot(out Cut: Int64): Boolean;
     function Fingerprint(Cut: Int64; out F1, F2: LongWord): Boolean;
     function ScanPtr(Pos_: Int64; N: LongInt; Size: Int64; out P: PByte): Boolean;
-    function EntryAt(Pos_, Size: Int64): Int64;
+    function EntryAt(Pos_, Size: Int64; out Mark: Int64): Int64;
     function GoodEntryAfter(From, Size: Int64): Int64;
     function ZerosFrom(From, Size: Int64): Boolean;
     procedure ApplyEntry(Op: LongInt; const Key: string; At: Int64; VLen: LongInt);
@@ -200,9 +246,43 @@ type
     function FlushOrDefer: LongInt;
   end;
 
+type
+  { CHECKING A LOG without opening it (backups, mvmini-server --check): the file's bytes are fed
+    from its start, in pieces of any size, and every entry's header and CRC is looked at.  It
+    keeps nothing but the entry it is in, and writes nothing. }
+  TLogCheck = class
+  public
+    BadAt: Int64;                                { where an entry that is not whole begins, or -1 }
+    LogEnd: Int64;                               { the end of the last whole entry }
+    GroupAt: Int64;                              { where a group without its closing marker begins, or -1 }
+    Entries: Int64;                              { whole ones }
+    constructor Create;
+    procedure Feed(P: PByte; N: Int64);
+    function Finish: Boolean;                    { all was fed: True when it is whole to its end }
+    function Keeps: Int64;                       { how much of the log an open would keep }
+  private
+    Head: array[0..ENTRY_HEAD - 1] of Byte;
+    NHead: LongInt;
+    KLen: LongInt;
+    Left: Int64;                                 { of the entry's key and value }
+    Key: string;
+    Crc: LongWord;
+    Zeros: Boolean;                              { past the log: reserved space }
+  end;
+
+{ Whether what TLogCheck found bad at At is a write cut short, which opening the file cuts off,
+  and not damage.  FD: the file, open for reading; Path: its name (for its .mvx). }
+function IsTornAt(FD: cint; const Path: string; At, Size: Int64): Boolean;
+
 { Continues a CRC-32 over N bytes at P.  Start with Crc = 0.  (The reflected polynomial
   $EDB88320, as zlib's.) }
 function Crc32(Crc: LongWord; P: PByte; N: Int64): LongWord;
+
+var
+  { for the tests: flushes asked for (SyncFd, SyncDataFd, SyncDir), and which one from now is made to
+    fail as a disk's would (1: the next; 0: none) }
+  FlushCount: Int64 = 0;
+  FailFlush: LongInt = 0;
 
 { 4 bytes, little-endian (MkL), and back (CvL, from byte At, 1-based) }
 function MkL(N: LongInt): string;
@@ -216,8 +296,6 @@ function FolderOf(const Path: string): string;
 function CreatePrivate(const Path: string; out FD: cint; var Msg: string): Boolean;
 { Renames a file or a folder within one file system (atomic). }
 function RenamePath(const A, B: string): Boolean;
-{ rename, then the folder flushed }
-function ReplaceFile(const Target, Replacement: string; var Msg: string): Boolean;
 
 { the file-system calls the engine uses }
 function IsFilePath(const P: string): Boolean;
@@ -320,6 +398,22 @@ function LeAt(P: PByte): LongInt; inline;
 begin
   Result := LongInt(LongWord(P[0]) or (LongWord(P[1]) shl 8) or (LongWord(P[2]) shl 16) or
                     (LongWord(P[3]) shl 24));
+end;
+
+function Le64At(P: PByte): Int64; inline;
+begin
+  Result := Int64(LongWord(LeAt(P))) or (Int64(LongWord(LeAt(P + 4))) shl 32);
+end;
+
+procedure PutLe32(P: PByte; N: LongWord); inline;
+begin
+  P[0] := N and $FF; P[1] := (N shr 8) and $FF; P[2] := (N shr 16) and $FF; P[3] := (N shr 24) and $FF;
+end;
+
+procedure PutLe64(P: PByte; N: Int64); inline;
+begin
+  PutLe32(P, LongWord(N and $FFFFFFFF));
+  PutLe32(P + 4, LongWord(QWord(N) shr 32));
 end;
 
 function CvL(const S: string; At: LongInt): LongInt;
@@ -447,6 +541,14 @@ begin
   Result := FpRmdir(P) = 0;
 end;
 
+{ Counts a flush; True when a test asked for this one to fail. }
+function FlushFails(var Msg: string): Boolean;
+begin
+  InterLockedIncrement64(FlushCount);
+  Result := (FailFlush > 0) and (InterLockedDecrement(FailFlush) = 0);
+  if Result then Msg := FsErrText(ESysEIO);
+end;
+
 function SyncDir(const Dir: string; var Msg: string): LongInt;
 var
   D: string;
@@ -460,9 +562,12 @@ begin
     Msg := 'cannot open the folder ' + D + ' to flush it';
     Exit(MV_IO);
   end;
-  repeat
-    R := FpFsync(FD);
-  until (R = 0) or (fpgeterrno <> ESysEINTR);
+  if FlushFails(Msg) then
+    R := -1
+  else
+    repeat
+      R := FpFsync(FD);
+    until (R = 0) or (fpgeterrno <> ESysEINTR);
   FpClose(FD);
   if R <> 0 then
   begin
@@ -513,16 +618,6 @@ begin
   Result := FpRename(A, B) = 0;
 end;
 
-function ReplaceFile(const Target, Replacement: string; var Msg: string): Boolean;
-begin
-  if FpRename(Replacement, Target) <> 0 then
-  begin
-    Msg := FsErrText(fpgeterrno);
-    Exit(False);
-  end;
-  Result := SyncDir(FolderOf(Target), Msg) = MV_OK;
-end;
-
 function WriteAllFd(FD: cint; P: PByte; N: Int64; var Msg: string): Boolean;
 var
   Done, W: Int64;
@@ -550,6 +645,7 @@ end;
 { The flushes are tried again when a signal interrupts them (EINTR): that is no failure. }
 function SyncFd(FD: cint; var Msg: string): Boolean;
 begin
+  if FlushFails(Msg) then Exit(False);
   repeat
     if FpFsync(FD) = 0 then Exit(True);
   until fpgeterrno <> ESysEINTR;
@@ -559,6 +655,7 @@ end;
 
 function SyncDataFd(FD: cint; var Msg: string): Boolean;
 begin
+  if FlushFails(Msg) then Exit(False);
   repeat
 {$IFDEF UNIX}
     if Do_SysCall(syscall_nr_fdatasync, TSysParam(FD)) = 0 then Exit(True);
@@ -710,6 +807,7 @@ begin
   Failed := False;
   NoReserve := False;
   Grouping := False;
+  CutNote := '';
   Existed := IsFilePath(Path);
   if (not Existed) and (not MayCreate) then
   begin
@@ -738,6 +836,18 @@ begin
       Exit(MV_IO);
     end;
   end;
+  { the new file of a compaction cut short: nothing else would ever take it away.  (Only the
+    program that holds the folder's lock opens a store.) }
+  if PathExists(Path + '.compact') then
+  begin
+    M := '';
+    RemoveFilePath(Path + '.compact', M);
+  end;
+  if UseSnapshot and PathExists(SnapPath + '.tmp') then
+  begin
+    M := '';
+    RemoveFilePath(SnapPath + '.tmp', M);        { an .mvx cut short }
+  end;
   { THE SAVED KEY MAP: from the .mvx and the log after it, else the whole log }
   DropSnapState;
   SnapCut := -1;
@@ -752,15 +862,37 @@ begin
     St := Scan(0);
   if St <> MV_OK then
   begin
+    RunOpen := False;                            { (Close writes nothing into a damaged file) }
     Close;
     Exit(St);
   end;
+  { an .mvx that does not match a log which is good is another log's }
+  if UseSnapshot and not FromSnapshot then RemoveSnapshot;
   Pending := False;
   DurableEnd := EndPos;
+  { the program that wrote it may have been killed before it flushed: the first write makes sure,
+    unless the .mvx (written after a flush) covers it all }
+  if SnapCut = EndPos then Unsynced := False;
   Gen := InterLockedIncrement64(StoreGens);
-  { more than half dead and worth the trouble: compact now }
-  if (EndPos > 1024 * 1024) and (LiveBytes * 2 < EndPos) then Exit(Compact);
+  { more than half dead and worth the trouble: compact now.  If that fails and the file is still
+    open, taking writes, it is as good as it was }
+  if CompactDue then
+  begin
+    St := Compact;
+    if (St <> MV_OK) and ((FD < 0) or Failed) then
+    begin
+      Close;
+      Exit(St);
+    end;
+  end;
   Result := MV_OK;
+end;
+
+{ More than half dead and worth the trouble, and no compaction failed a short while ago. }
+function TMvStore.CompactDue: Boolean;
+begin
+  Result := (EndPos > 1024 * 1024) and (LiveBytes * 2 < EndPos) and
+            ((CompactAt = 0) or (GetTickCount64 >= CompactAt));
 end;
 
 { Scan's reads: from a 1 MB piece of the file read ahead, so a log of small entries costs a
@@ -811,6 +943,15 @@ var
   GOps, GLen: array of LongInt;
   GAt: array of Int64;
   GN, G: LongInt;
+  M: string;
+
+  { FLUSH MARKS: the marks past the cut went with it; one before it may be in the same sector }
+  procedure WasCut;
+  begin
+    MarkSector := CutAt div SECTOR;
+    MarkUpTo := -1;
+    RunOpen := CutAt > 0;
+  end;
 
   procedure GroupPush;
   begin
@@ -844,6 +985,9 @@ begin
   end;
   Size := St.st_size;
   Pos_ := From;
+  Unsynced := Size > 0;
+  MarkSector := -1;
+  RunOpen := False;
   GroupAt := -1;                                 { where an unfinished group began }
   GN := 0;
   GKeys := nil;
@@ -861,6 +1005,15 @@ begin
     if not ScanPtr(Pos_ + ENTRY_HEAD, KLen + VLen, Size, B) then Exit(MV_IO);
     if EntryCrc(Op, B, KLen + VLen) <> Crc then Break;
     SetString(Key, PChar(B), KLen);
+    if (Op = OP_DEL) and (Key = FLUSH_MARK) and (VLen >= 8) then
+    begin
+      MarkSector := Pos_ div SECTOR;
+      MarkUpTo := Le64At(B + KLen);
+      RunOpen := MarkUpTo < Pos_;
+      Pos_ := Pos_ + ENTRY_HEAD + KLen + VLen;
+      Continue;
+    end;
+    if Pos_ div SECTOR <> MarkSector then RunOpen := False;
     if (Op = OP_DEL) and (Key = GROUP_BEGIN) then
     begin
       { a group: its writes are held back until its closing marker (see GROUPS) }
@@ -895,26 +1048,37 @@ begin
   begin
     { an unfinished group, and nothing after it: a torn write, cut off }
     if not SetSize(CutAt) then Exit(MV_IO);
-    while (FpFsync(FD) <> 0) and (fpgeterrno = ESysEINTR) do ;
+    M := '';
+    Unsynced := not SyncFd(FD, M);
+    WasCut;
     AllocEnd := CutAt;
     EndPos := CutAt;
     Exit(MV_OK);
   end;
   if Pos_ < Size then
   begin
-    { damage in the middle of the log is not a torn write: cutting there would throw away
-      every later write without a word, so refuse and leave the file as it is }
+    { damage in the middle of the log is not a torn write, unless none of what follows it was
+      ever flushed (FLUSH MARKS): cutting there would throw away every later write without a
+      word, so refuse and leave the file as it is }
     Later := GoodEntryAfter(Pos_ + 1, Size);
-    if Later >= 0 then
+    if ((Later >= 0) and not NeverFlushed(Pos_, Size)) or SaidFlushed(Pos_) then
     begin
-      LastMsg := Path_ + ' is damaged at byte ' + IntToStr(Pos_) + ' and has good entries after it (from byte ' +
-                 IntToStr(Later) + '); it was left as it is: restore it from a backup, or copy it aside and salvage it';
+      if Later >= 0 then
+        LastMsg := ' and has good entries after it (from byte ' + IntToStr(Later) + ')'
+      else
+        LastMsg := ', which was on the disk when the file was last closed';
+      LastMsg := Path_ + ' is damaged at byte ' + IntToStr(Pos_) + LastMsg + '; it was left as it is: restore it from a backup, or copy it aside and salvage it';
       Exit(MV_CORRUPT);
     end;
+    if Later >= 0 then
+      CutNote := Path_ + ': the end of the log, from byte ' + IntToStr(CutAt) + ' of ' + IntToStr(Size) +
+                 ', was written but never flushed and is not whole (a power cut); it was cut off';
     { a torn or damaged tail (and any unfinished group before it): cut it off so the next
       append starts clean }
     if not SetSize(CutAt) then Exit(MV_IO);
-    while (FpFsync(FD) <> 0) and (fpgeterrno = ESysEINTR) do ;
+    M := '';
+    Unsynced := not SyncFd(FD, M);
+    WasCut;
     AllocEnd := CutAt;
   end;
   EndPos := CutAt;
@@ -953,13 +1117,15 @@ end;
 function TMvStore.BeginGroup: LongInt;
 begin
   if Grouping then Exit(MV_IN_TRANSACTION);
+  GroupFrom := EndPos;
   Grouping := True;                              { first, so the marker isn't flushed on its own }
   Result := Append(OP_DEL, GROUP_BEGIN, '');
   if Result <> MV_OK then Grouping := False;
 end;
 
 { Closes the group and flushes it: from here on its writes survive a crash, and before here none
-  of them do.  On failure the store refuses writes until it is opened again (see Append). }
+  of them do.  On failure the store refuses writes until it is opened again (see Append), and the
+  group, refused, is cut off so that it does not come back then. }
 function TMvStore.EndGroup: LongInt;
 var
   St: LongInt;
@@ -970,8 +1136,16 @@ begin
   Grouping := False;
   if St <> MV_OK then Exit(St);
   St := FlushOrDefer;
-  if St <> MV_OK then Exit(St);
-  if (EndPos > 1024 * 1024) and (LiveBytes * 2 < EndPos) then
+  if St <> MV_OK then
+  begin
+    if FD >= 0 then
+    begin
+      FpFtruncate(FD, GroupFrom);
+      AllocEnd := GroupFrom;
+    end;
+    Exit(St);
+  end;
+  if CompactDue then
   begin
     Keep := LastMsg;
     Compact;
@@ -1030,14 +1204,16 @@ begin
   AllocEnd := NewEnd;
 end;
 
-{ The length of a whole, valid entry at Pos_ (its header, its sizes and its CRC), else 0. }
-function TMvStore.EntryAt(Pos_, Size: Int64): Int64;
+{ The length of a whole, valid entry at Pos_ (its header, its sizes and its CRC), else 0.
+  Mark: what it says when it is a flush mark, else -1. }
+function TMvStore.EntryAt(Pos_, Size: Int64; out Mark: Int64): Int64;
 var
   H, Body: string;
   Op: LongInt;
   KLen, VLen: Int64;
 begin
   Result := 0;
+  Mark := -1;
   if Pos_ + ENTRY_HEAD > Size then Exit;
   H := '';
   Body := '';
@@ -1051,7 +1227,34 @@ begin
   if Pos_ + ENTRY_HEAD + KLen + VLen > Size then Exit;
   if not ReadFull(Pos_ + ENTRY_HEAD, Body, KLen + VLen) then Exit;
   if EntryCrc(Op, PByte(Body), KLen + VLen) <> LongWord(CvL(H, 14)) then Exit;
+  if (Op = OP_DEL) and (VLen >= 8) and (Copy(Body, 1, KLen) = FLUSH_MARK) then Mark := Le64At(PByte(Body) + KLen);
   Result := ENTRY_HEAD + KLen + VLen;
+end;
+
+{ FLUSH MARKS: whether the damage at At, which has good entries after it, was never flushed. }
+function TMvStore.NeverFlushed(At, Size: Int64): Boolean;
+var
+  P, N, Mark, Marked: Int64;
+begin
+  Marked := -1;                                  { the sector of the last mark found }
+  P := At + 1;
+  repeat
+    N := EntryAt(P, Size, Mark);
+    if N = 0 then
+    begin
+      P := GoodEntryAfter(P + 1, Size);
+      if P < 0 then Exit(True);
+      Continue;
+    end;
+    if Mark >= 0 then
+    begin
+      if Mark > At then Exit(False);
+      Marked := P div SECTOR;
+    end
+    else if P div SECTOR <> Marked then
+      Exit(False);
+    P := P + N;
+  until False;
 end;
 
 { Where the first valid entry at or after byte From starts, or -1: read in 1 MB pieces that
@@ -1060,25 +1263,26 @@ function TMvStore.GoodEntryAfter(From, Size: Int64): Int64;
 const
   PIECE = 1024 * 1024;
 var
-  At: Int64;
+  At, Mark: Int64;
   N, K: LongInt;
   Buf: string;
 begin
   At := From;
   Buf := '';
+  N := PIECE div 64;                             { (the next one is often near) }
   while At + ENTRY_HEAD <= Size do
   begin
-    N := PIECE;
     if At + N > Size then N := Size - At;
     if not ReadFull(At, Buf, N) then Exit(-1);
     K := Pos('MVR1', Buf);
     while K > 0 do
     begin
-      if EntryAt(At + K - 1, Size) > 0 then Exit(At + K - 1);
+      if EntryAt(At + K - 1, Size, Mark) > 0 then Exit(At + K - 1);
       K := Pos('MVR1', Buf, K + 1);
     end;
     if At + N >= Size then Break;
     At := At + N - ENTRY_HEAD;
+    N := PIECE;
   end;
   Result := -1;
 end;
@@ -1089,6 +1293,7 @@ var
 begin
   if FD >= 0 then
   begin
+    MarkEnd;
     { a deferred flush not made yet is made now (best effort: the store is going) }
     M := '';
     if Pending and not Failed then SyncDataFd(FD, M);
@@ -1194,22 +1399,6 @@ begin
 end;
 
 { ------------------------------------------------------------ THE SAVED KEY MAP }
-
-function Le64At(P: PByte): Int64; inline;
-begin
-  Result := Int64(LongWord(LeAt(P))) or (Int64(LongWord(LeAt(P + 4))) shl 32);
-end;
-
-procedure PutLe32(P: PByte; N: LongWord); inline;
-begin
-  P[0] := N and $FF; P[1] := (N shr 8) and $FF; P[2] := (N shr 16) and $FF; P[3] := (N shr 24) and $FF;
-end;
-
-procedure PutLe64(P: PByte; N: Int64); inline;
-begin
-  PutLe32(P, LongWord(N and $FFFFFFFF));
-  PutLe32(P + 4, LongWord(QWord(N) shr 32));
-end;
 
 const
   SNAP_HEAD = 4 + 8 + 4 + 4 + 8 + 4;             { magic, cut, fp1, fp2, liveBytes, count }
@@ -1318,7 +1507,7 @@ end;
   matches the log; False (and Offs empty) otherwise. }
 function TMvStore.LoadSnapshot(out Cut: Int64): Boolean;
 var
-  S, Key, M: string;
+  S, Key: string;
   P, E: PByte;
   Len, Live, XLen, LogSize: Int64;
   NKeys, I, KLen: LongInt;
@@ -1328,8 +1517,6 @@ var
 begin
   Result := False;
   Cut := 0;
-  M := '';
-  if PathExists(SnapPath + '.tmp') then RemoveFilePath(SnapPath + '.tmp', M);   { a write cut short }
   S := '';
   if not IsFilePath(SnapPath) or not ReadWholeFile(SnapPath, S) then Exit;
   Len := Length(S);
@@ -1387,6 +1574,25 @@ begin
   Result := True;
 end;
 
+{ FLUSH MARKS: whether a whole .mvx covers byte At, where the log is damaged.  Its fingerprint may
+  fail for the damage itself, so only the log's beginning is compared, when that is before At. }
+function TMvStore.SaidFlushed(At: Int64): Boolean;
+var
+  S: string;
+  P: PByte;
+  F1, F2: LongWord;
+begin
+  Result := False;
+  S := '';
+  if not IsFilePath(SnapPath) or not ReadWholeFile(SnapPath, S) or (Length(S) < SNAP_HEAD + 8 + 4) then Exit;
+  P := PByte(S);
+  if (Copy(S, 1, 4) <> 'MVX1') or (LongWord(LeAt(P + Length(S) - 4)) <> Crc32(0, P, Length(S) - 4)) then Exit;
+  if Le64At(P + 4) <= At then Exit;
+  if At >= FP_HEAD then
+    if not Fingerprint(FP_HEAD, F1, F2) or (F1 <> LongWord(LeAt(P + 12))) then Exit;
+  Result := True;
+end;
+
 function TMvStore.SaveSnapshot(const Extra: string): Boolean;
 var
   K: string;
@@ -1402,8 +1608,9 @@ begin
   if (not UseSnapshot) or (FD < 0) or Failed or Grouping then Exit;
   M := '';
   { the log first: a map that covers more than the disk has would fail its fingerprint, but
-    there is no need to find out that way }
-  if not SyncDataFd(FD, M) then Exit;
+    there is no need to find out that way; and Open takes what it covers to be on the disk }
+  MarkEnd;
+  if SyncNow <> MV_OK then Exit;
   if not Fingerprint(EndPos, F1, F2) then Exit;
   Size := SNAP_HEAD + 8 + Length(Extra) + 4;
   Cur := 0;
@@ -1458,10 +1665,67 @@ begin
   Result := True;
 end;
 
+function MarkEntry(UpTo: Int64): string;
+var
+  V: string;
+begin
+  V := '';
+  SetLength(V, 9);
+  PutLe64(PByte(V), UpTo);
+  V[9] := '.';                                   { (so that a log never ends in zeros) }
+  Result := EncodeEntry(OP_DEL, FLUSH_MARK, V);
+end;
+
+{ FLUSH MARKS: those the entry about to be written at EndPos needs before it ('' : none).  When
+  the first ends in the next sector the entry would begin there without one: then two. }
+function TMvStore.Marks: string;
+var
+  At, Sec, UpTo: Int64;
+begin
+  Result := '';
+  Sec := MarkSector;
+  UpTo := MarkUpTo;
+  if (EndPos = DurableEnd) and not (RunOpen and (Sec = EndPos div SECTOR)) then Exit;
+  At := EndPos;
+  while (Sec <> At div SECTOR) or (UpTo <> DurableEnd) do
+  begin
+    Result := Result + MarkEntry(DurableEnd);
+    Sec := At div SECTOR;
+    UpTo := DurableEnd;
+    At := At + MARK_LEN;
+  end;
+end;
+
+{ FLUSH MARKS: flushes the log and says at its end that it is, so damage found in it later is
+  not taken for a power cut.  Best effort: without it the log is as good, only less sure.  The
+  mark is flushed too: an entry may follow it that says nothing of what is before it. }
+procedure TMvStore.MarkEnd;
+var
+  E, M: string;
+begin
+  if (FD < 0) or Failed or Grouping or not RunOpen then Exit;
+  if SyncNow <> MV_OK then Exit;
+  E := MarkEntry(EndPos);
+  if FpPWrite(FD, PChar(E), MARK_LEN, EndPos) <> MARK_LEN then
+  begin
+    FpFtruncate(FD, EndPos);
+    AllocEnd := EndPos;
+    Exit;
+  end;
+  MarkSector := EndPos div SECTOR;
+  MarkUpTo := EndPos;
+  RunOpen := False;
+  EndPos := EndPos + MARK_LEN;
+  if AllocEnd < EndPos then AllocEnd := EndPos;
+  M := '';
+  if SyncDataFd(FD, M) then DurableEnd := EndPos else Failed_(M);
+end;
+
 function TMvStore.Append(Op: LongInt; const Key, Value: string): LongInt;
 var
-  E, Why: string;
-  W, Done, Total: Int64;
+  E, Mk, Why: string;
+  W, Done, Total, ML, LastSaid: Int64;
+  Unflushed: Boolean;
   Old, Loc: TEntryLoc;
   Keep: string;
   Iov: array[0..1] of TIoVec;
@@ -1484,8 +1748,20 @@ begin
     LastMsg := 'a key is 1 to 255 bytes';
     Exit(MV_BAD_ARGUMENT);
   end;
-  { the header and key, then the value from where it is: one pwritev, no copy of the value }
+  { FLUSH MARKS: what was there at the open must be on the disk before DurableEnd is told }
+  if Unsynced then
+  begin
+    Why := '';
+    if not SyncDataFd(FD, Why) then Exit(Failed_(Why));
+    Unsynced := False;
+  end;
+  { the marks, header and key, then the value from where it is: one pwritev, no copy of the value }
+  Mk := Marks;
+  ML := Length(Mk);
+  Unflushed := EndPos > DurableEnd;
+  LastSaid := DurableEnd;                        { (what the marks say; the flush below moves it) }
   E := EncodeHead(Op, Key, Value);
+  if ML > 0 then E := Mk + E;
   Total := Length(E) + Length(Value);
   Reserve(Total);
   Done := 0;
@@ -1546,6 +1822,12 @@ begin
       DurableEnd := EndPos + Total;
     end;
   end;
+  if ML > 0 then
+  begin
+    MarkSector := (EndPos + ML - MARK_LEN) div SECTOR;
+    MarkUpTo := LastSaid;
+  end;
+  RunOpen := Unflushed;
   if Offs.TryGet(Key, Old) then
   begin
     LiveBytes := LiveBytes - (ENTRY_HEAD + Length(Key) + Old.VLen);
@@ -1553,16 +1835,16 @@ begin
   end;
   if Op = OP_PUT then
   begin
-    Loc.At := EndPos;
+    Loc.At := EndPos + ML;
     Loc.VLen := Length(Value);
     Loc.Unchecked := False;
     Offs.Put(Key, Loc);
-    LiveBytes := LiveBytes + Total;
+    LiveBytes := LiveBytes + Total - ML;
   end;
   EndPos := EndPos + Total;
   { more than half dead and worth the trouble: compact now (the write itself is done either way;
     never inside a group, whose markers a compaction would drop) }
-  if (not Grouping) and (EndPos > 1024 * 1024) and (LiveBytes * 2 < EndPos) then
+  if (not Grouping) and CompactDue then
   begin
     Keep := LastMsg;
     Compact;
@@ -1623,7 +1905,8 @@ begin
   end;
 end;
 
-{ The live entries are written in the order they are in the log (any order reads the same). }
+{ The live entries are written in the order they are in the log (any order reads the same).
+  On failure the store goes on with the file it had, unless it is Failed or closed after it. }
 function TMvStore.Compact: LongInt;
 var
   Tmp, OutBuf, V, P, M: string;
@@ -1634,11 +1917,19 @@ var
   PL: TEntryLoc;
   Cur: Int64;
   Sw: Boolean;
+
+  { before the swap: nothing has changed }
+  function GiveUp(Status: LongInt; const Why: string): LongInt;
+  begin
+    if Why <> '' then LastMsg := Why;
+    FpClose(NF);
+    FpUnlink(Tmp);
+    Result := Status;
+  end;
+
 begin
   if FD < 0 then Exit(MV_NOT_OPEN);
-  { THE SAVED KEY MAP: its offsets are about to be wrong (if it can't be deleted, its
-    fingerprint no longer matches the new log) }
-  RemoveSnapshot;
+  CompactAt := GetTickCount64 + COMPACT_RETRY;   { until this one is done, it has failed }
   Tmp := Path_ + '.compact';
   M := '';
   if not CreatePrivate(Tmp, NF, M) then
@@ -1662,47 +1953,45 @@ begin
   for I := 0 to N - 1 do
   begin
     St := Get(Keys[I].Key, V);
-    if St <> MV_OK then
-    begin
-      FpClose(NF);
-      FpUnlink(Tmp);
-      Exit(St);
-    end;
+    if St <> MV_OK then Exit(GiveUp(St, ''));
     OutBuf := OutBuf + EncodeEntry(OP_PUT, Keys[I].Key, V);
     { written a megabyte at a time }
     if (Length(OutBuf) >= 1024 * 1024) or (I = N - 1) then
     begin
-      if not WriteAllFd(NF, PByte(OutBuf), Length(OutBuf), M) then
-      begin
-        LastMsg := M;
-        FpClose(NF);
-        FpUnlink(Tmp);
-        Exit(MV_IO);
-      end;
+      if not WriteAllFd(NF, PByte(OutBuf), Length(OutBuf), M) then Exit(GiveUp(MV_IO, M));
       OutBuf := '';
     end;
   end;
-  if not SyncFd(NF, M) then
+  if not SyncFd(NF, M) then Exit(GiveUp(MV_IO, M));
+  { deferred writes are flushed first: the swap may fail, and the old file is then the one }
+  if Pending then
   begin
-    LastMsg := M;
-    FpClose(NF);
-    FpUnlink(Tmp);
-    Exit(MV_IO);
+    St := SyncNow;
+    if St <> MV_OK then Exit(GiveUp(St, ''));
   end;
   FpClose(NF);
+  { THE SAVED KEY MAP: its offsets are about to be wrong (if it can't be deleted, its
+    fingerprint no longer matches the new log) }
+  RemoveSnapshot;
   P := Path_;
   Sw := SyncWrites;
-  Close;                                         { (flushes deferred writes: the swap may fail) }
-  if not ReplaceFile(P, Tmp, M) then
+  RunOpen := False;                              { (no MarkEnd in a file about to be replaced) }
+  Close;
+  if not RenamePath(Tmp, P) then
   begin
-    LastMsg := M;
+    M := FsErrText(fpgeterrno);
     FpUnlink(Tmp);
-    St := Open(P);                               { carry on with the old file }
-    if St = MV_OK then Exit(MV_IO);
-    Exit(St);
+    St := Open(P);                               { carry on with the old file (CompactAt: not again now) }
+    if St <> MV_OK then Exit(St);
+    LastMsg := M;
+    Exit(MV_IO);
   end;
-  SyncWrites := Sw;
+  St := SyncDir(FolderOf(P), M);
   Result := Open(P);
+  SyncWrites := Sw;
+  if Result <> MV_OK then Exit;
+  if St <> MV_OK then Exit(Failed_(M));
+  CompactAt := 0;
 end;
 
 { A record's stamp: a 64-bit FNV-1a hash of its contents and their length, "0" when there is no
@@ -1736,6 +2025,7 @@ begin
   M := '';
   if not SyncDataFd(FD, M) then Exit(Failed_(M));
   Pending := False;
+  Unsynced := False;
   DurableEnd := EndPos;
   Result := MV_OK;
 end;
@@ -1780,6 +2070,125 @@ begin
     AllocEnd := DurableEnd;
   end;
   Failed_(Why);
+end;
+
+{ ------------------------------------------------------------------ TLogCheck }
+
+constructor TLogCheck.Create;
+begin
+  inherited Create;
+  BadAt := -1;
+  GroupAt := -1;
+end;
+
+procedure TLogCheck.Feed(P: PByte; N: Int64);
+var
+  K: Int64;
+  I, VLen: LongInt;
+begin
+  while (N > 0) and (BadAt < 0) do
+  begin
+    if Zeros then
+    begin
+      while (N >= 8) and (PQWord(P)^ = 0) do
+      begin
+        Inc(P, 8);
+        Dec(N, 8);
+      end;
+      while (N > 0) and (P^ = 0) do
+      begin
+        Inc(P);
+        Dec(N);
+      end;
+      if N > 0 then BadAt := LogEnd;
+      Exit;
+    end;
+    if NHead < ENTRY_HEAD then
+    begin
+      Head[NHead] := P^;
+      Inc(NHead);
+      Inc(P);
+      Dec(N);
+      if NHead < ENTRY_HEAD then Continue;
+      Zeros := True;
+      for I := 0 to ENTRY_HEAD - 1 do
+        if Head[I] <> 0 then Zeros := False;
+      if Zeros then Continue;
+      KLen := LeAt(@Head[5]);
+      VLen := LeAt(@Head[9]);
+      if (Head[0] <> Ord('M')) or (Head[1] <> Ord('V')) or (Head[2] <> Ord('R')) or (Head[3] <> Ord('1')) or
+         ((Head[4] <> OP_PUT) and (Head[4] <> OP_DEL)) or
+         (KLen < 1) or (KLen > 255) or (VLen < 0) or (VLen > MAX_VALUE) then
+      begin
+        BadAt := LogEnd;
+        Exit;
+      end;
+      Left := Int64(KLen) + VLen;
+      Key := '';
+      Crc := Crc32(0, @Head[4], 1);
+      Continue;
+    end;
+    K := Left;
+    if K > N then K := N;
+    I := Length(Key);
+    if I < KLen then
+    begin
+      if K > KLen - I then K := KLen - I;        { the key first, then the value }
+      SetLength(Key, I + K);
+      Move(P^, Key[I + 1], K);
+    end;
+    Crc := Crc32(Crc, P, K);
+    Inc(P, K);
+    Dec(N, K);
+    Dec(Left, K);
+    if Left > 0 then Continue;
+    if Crc <> LongWord(LeAt(@Head[13])) then
+    begin
+      BadAt := LogEnd;
+      Exit;
+    end;
+    if Head[4] = OP_DEL then
+    begin
+      if Key = GROUP_BEGIN then GroupAt := LogEnd
+      else if Key = GROUP_END then GroupAt := -1;
+    end;
+    Inc(Entries);
+    LogEnd := LogEnd + ENTRY_HEAD + KLen + LeAt(@Head[9]);
+    NHead := 0;
+  end;
+end;
+
+function TLogCheck.Finish: Boolean;
+var
+  I: LongInt;
+begin
+  if (BadAt < 0) and not Zeros then
+  begin
+    { an entry (or a header) the file ends in; a few zeros are reserved space }
+    for I := 0 to NHead - 1 do
+      if Head[I] <> 0 then BadAt := LogEnd;
+  end;
+  Result := (BadAt < 0) and (GroupAt < 0);
+end;
+
+function TLogCheck.Keeps: Int64;
+begin
+  if GroupAt >= 0 then Result := GroupAt else Result := LogEnd;
+end;
+
+function IsTornAt(FD: cint; const Path: string; At, Size: Int64): Boolean;
+var
+  S: TMvStore;
+begin
+  S := TMvStore.Create;
+  try
+    S.FD := FD;
+    S.Path_ := Path;
+    Result := ((S.GoodEntryAfter(At + 1, Size) < 0) or S.NeverFlushed(At, Size)) and not S.SaidFlushed(At);
+  finally
+    S.FD := -1;                                  { the caller's }
+    S.Free;
+  end;
 end;
 
 { ------------------------------------------------------------------ TSyncGroup }
